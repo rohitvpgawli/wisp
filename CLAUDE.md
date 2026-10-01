@@ -12,6 +12,7 @@ open dist/Wisp.app
 ./scripts/test-core.sh          # behavioral checks for WispCore (no XCTest needed)
 swift build --arch arm64 --cache-path "$PWD/.build/cache" --disable-sandbox   # quick debug compile
 log stream --predicate 'subsystem == "studio.wisp.mac"'                        # app logs
+./scripts/replay.sh <Diagnostics session dir> [--locales en-US,hi-IN] [--no-detector]   # re-transcribe a recording
 ```
 
 - The dev Mac has **Command Line Tools only, no Xcode**. Consequences:
@@ -21,6 +22,7 @@ log stream --predicate 'subsystem == "studio.wisp.mac"'                        #
 - Debug builds only (`.build/out/Products/Debug/Wisp`):
   - `-WispSnapshot <dir>` renders every notch state, plus a frame sequence of the line-glide animation, to PNGs off-screen, then quits. Use this to check UI changes visually; `screencapture` lacks permission here.
   - `-WispPreview listening` shows a notch state without the microphone.
+  - `-WispCleanupEval YES` prints smart-cleanup before/after and latency for tricky sentences; `-WispSnapshotPages <dir>` renders the Dictionary and Settings tabs.
   - `-WispSnapshotAnalytics <dir>` renders the Analytics tab with synthetic usage, in light and dark mode, off-screen. `Model.persistenceDisabled` keeps that fake data out of `state.json`.
 
 ## Signing and permissions (read before debugging "it doesn't insert")
@@ -42,6 +44,7 @@ Two targets: **`WispCore`**, pure Foundation logic that is fully testable, and *
   5. Dictionary replacements (whole-word).
   6. Opt-in spoken punctuation commands, with `literally` escapes.
 - `Endpointing.decide` is the hands-free auto-stop rule. It is the single source of truth for when a pause ends a sentence and when a silent session is dismissed. `NoiseGate` is a level-based fallback used only when Apple's speech detector isn't reporting.
+- `Languages` picks between per-language recognizers by confidence. `CleanupCheck` guards AI cleanup output: no introduced words, no gutting. `VoiceCommands.isUndo` matches "scratch that". `Corrections.suggest` turns hand edits of names and terms into dictionary suggestions. `Vocabulary.correct` snaps near-miss spellings to dictionary terms (spell-checker-known words are never touched). `Receipt.marks` diffs said vs inserted for the receipt (removed struck, added in purple) and `Receipt.fixCount` feeds the "Fixed for you" Analytics count; `Fillers` is shared by cleanup and the live view.
 - `Usage` holds Analytics math over per-day `DayUsage` counts: time saved compares typing at 40 wpm with measured speaking time; untimed (backfilled) words assume 150 wpm.
 - `Segmenting.piece` / `Joining.separator` control how consecutive sentences join in the same field: spacing, and a late period re-attached to the previous sentence.
 
@@ -53,7 +56,9 @@ Two targets: **`WispCore`**, pure Foundation logic that is fully testable, and *
 - **`SpeechSession`**:
   - Opens the microphone first (`AudioCapture` actor around `AVAudioEngine`). `AudioBridge` queues buffers while the recognizer loads, then flushes them, so the first words aren't lost.
   - Builds a `SpeechAnalyzer` with `SpeechTranscriber` (`.progressiveTranscription`) plus `SpeechDetector` for voice activity, falling back to transcriber-only if the detector fails to prepare.
+  - Runs one `SpeechTranscriber` "lane" per chosen language (max 2) in the same analyzer, with confidence attributes. The live view follows the confident lane; each sentence comes from the most confident one. `mul-IN` is Apple's mixed Indian-languages-plus-English model. Dictionary spellings are also passed as `AnalysisContext` contextual strings, but replay shows `SpeechTranscriber` ignores them; `Vocabulary.correct` is what actually fixes names.
   - `commitUtterance()` ends a sentence *without* stopping: it waits for natural finalization, forces `analyzer.finalize(through: nil)` only if needed, and advances a character `cutoff` into the committed text. `onText` reports only text after the cutoff.
+- **`SmartCleanup`** runs only sentences with a self-correction cue (`CleanupCheck.hasCorrection`) through Foundation Models (`.permissiveContentTransformations`, greedy, 1.5 s timeout, prewarmed). Pipeline order in `Model.process`: snippet → AI correction pass → rules (fillers, stutters, numbers) → dictionary/commands → near-miss vocabulary. `CleanupCheck.accept` rejects output that adds words or drops meaning words (maybe, not, also…). Tune prompts with `-WispCleanupEval` on held-out sentences, not just the examples. Falls back silently when unavailable or for unsupported languages (no Indic languages).
 - **`Insertion`** captures the target at sentence start: frontmost pid plus the AX focused element, with `AXManualAccessibility` set so Electron/Chromium expose it. `verify` requires the same app, refuses a provably different field or a secure field. Insertion pastes via the clipboard and a ⌘V `CGEvent` from a private event source, after `waitForModifierRelease`. The person's clipboard is restored after 1.5 s; `pendingRestore` keeps the *original* clipboard across back-to-back pastes.
 - **`Hotkeys`** registers one Carbon hotkey (press/release events) plus Esc monitors. `Shortcut` carries `problem` validation, which rejects ⌘-only combinations, Spotlight, Esc, and similar.
 - **`AppDelegate`** (`App.swift`) owns the menu bar item and the notch HUD `NSPanel`. **The HUD window is a fixed size and never resizes while visible**: resizing caused a one-frame "drop" glitch. All motion happens inside SwiftUI. Clicks outside the drawn shape pass through by toggling `ignoresMouseEvents` from mouse-move monitors against `visibleRect()`.
@@ -66,3 +71,13 @@ Two targets: **`WispCore`**, pure Foundation logic that is fully testable, and *
 ### Persistence
 - `~/Library/Application Support/Wisp/state.json`: history (≤100), dictionary, snippets, and `usage` (daily counts for Analytics).
 - Preferences live in `UserDefaults`, domain `studio.wisp.mac`. The shortcut is stored as JSON under the key `shortcut`.
+
+## Recognizer facts (verified by replaying recordings)
+
+- Apple's `SpeechTranscriber` drops most fillers itself: none appear in volatile results and only rarely in finals, so filler strikethrough in the live view rarely triggers; the post-insert receipt is where cleanup shows.
+- It ignores `AnalysisContext` vocabulary hints. `DictationTranscriber` sometimes gets names right but punctuates worse.
+- Speech in a language that isn't selected comes back at ~0.3–0.4 confidence versus ~0.9 normally; `Model.lowConfidence` (0.5) drives the "add your language" hint.
+
+## Go-live gate (not yet passed)
+
+Before selling, all must hold: no lost words in dictation (verify with Diagnostics recordings/evals), fast time-to-text after a pause, verified insertion across common apps, guided first-run permissions, and distribution (Developer ID notarization, auto-update, licensing/payments, opt-in crash reports).

@@ -2,6 +2,31 @@ import Foundation
 import AVFoundation
 import Speech
 import AudioToolbox
+import WispCore
+
+/// A finished sentence and the language whose recognizer produced it.
+struct Sentence {
+    var text: String
+    var locale: String
+    /// The recognizer's confidence in this sentence, when it reported one.
+    var confidence: Double?
+}
+
+/// One recognizer's view of the session. With two languages, two lanes listen to the same audio.
+@MainActor private final class Lane {
+    let locale: String
+    var committed = ""
+    var provisional = ""
+    /// Characters of `committed` already handed out as earlier sentences.
+    var cutoff = 0
+    /// Confidence of finalized text in the current sentence, and of the volatile tail.
+    var finals: [(confidence: Double, characters: Int)] = []
+    var live: (confidence: Double, characters: Int)?
+    init(locale: String) { self.locale = locale }
+    var current: String { String(committed.dropFirst(cutoff)) }
+    var confidence: Double? { Languages.mean(finals + (live.map { [$0] } ?? [])) }
+    func advance() { cutoff = committed.count; finals = []; live = nil }
+}
 
 /// One dictation. The microphone opens first and audio is buffered while Apple's model loads,
 /// so nothing said right after the shortcut is lost.
@@ -11,11 +36,9 @@ import AudioToolbox
     private var analyzer: SpeechAnalyzer?
     private var setupTask: Task<Void, Error>?
     private var resultTasks: [Task<Void, Error>] = []
-    private var committed = ""
-    private var provisional = ""
-    /// Characters of `committed` already handed out by `commitUtterance()`.
-    private var cutoff = 0
-    private var current: String { String(committed.dropFirst(cutoff)) }
+    private var lanes: [Lane] = []
+    /// The lane shown live; switches only when another language is clearly more confident.
+    private var leader = 0
     private var generation = UUID()
     private(set) var isDownloadingAssets = false
     /// Present only when "Save recordings for troubleshooting" is on.
@@ -35,7 +58,9 @@ import AudioToolbox
     var onInterrupted: (() -> Void)?
 
     /// Returns as soon as the microphone is capturing. The recognizer finishes loading in the background.
-    func start(microphoneUID: String) async throws {
+    /// `locales` are the languages the person speaks (BCP-47); with two, each sentence goes to the more confident one.
+    /// `vocabulary` (dictionary spellings) biases recognition toward the person's names and terms.
+    func start(microphoneUID: String, locales: [String], vocabulary: [String] = []) async throws {
         let token = UUID(); generation = token
         guard await AVCaptureDevice.requestAccess(for: .audio) else { throw failure("Microphone access is off. Enable Wisp in System Settings → Privacy & Security → Microphone.") }
         guard token == generation else { throw CancellationError() }
@@ -56,7 +81,7 @@ import AudioToolbox
             }
         }
         self.bridge = bridge
-        committed = ""; provisional = ""; cutoff = 0
+        lanes = []; leader = 0
         try await capture.start(format: native, bridge: bridge) { [weak self] in
             Task { @MainActor in
                 guard let self, self.generation == token else { return }
@@ -66,7 +91,7 @@ import AudioToolbox
         }
         guard token == generation else { await capture.stop(); throw CancellationError() }
         setupTask = Task {
-            do { try await prepareRecognizer(token: token, bridge: bridge, native: native) }
+            do { try await prepareRecognizer(token: token, bridge: bridge, native: native, requested: locales, vocabulary: vocabulary) }
             catch {
                 if generation == token, !(error is CancellationError) {
                     Log.speech.error("Recognizer setup failed: \(error.localizedDescription, privacy: .public)")
@@ -77,14 +102,20 @@ import AudioToolbox
         }
     }
 
-    private func prepareRecognizer(token: UUID, bridge: AudioBridge, native: AVAudioFormat) async throws {
-        guard SpeechTranscriber.isAvailable,
-              let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "en-US")) else { throw failure("Apple’s on-device English speech model is unavailable on this Mac.") }
-        if !(await AssetInventory.reservedLocales).contains(where: { $0.identifier(.bcp47) == locale.identifier(.bcp47) }) {
+    private func prepareRecognizer(token: UUID, bridge: AudioBridge, native: AVAudioFormat, requested: [String], vocabulary: [String]) async throws {
+        guard SpeechTranscriber.isAvailable else { throw failure("Apple’s on-device speech recognition is unavailable on this Mac.") }
+        var locales: [Locale] = []
+        for id in (requested.isEmpty ? ["en-US"] : requested).prefix(Languages.maxSelected) {
+            if let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: id)),
+               !locales.contains(where: { $0.identifier(.bcp47) == locale.identifier(.bcp47) }) { locales.append(locale) }
+        }
+        guard !locales.isEmpty else { throw failure("None of your chosen languages is available for on-device dictation. Pick another in Wisp Settings.") }
+        let reserved = await AssetInventory.reservedLocales
+        for locale in locales where !reserved.contains(where: { $0.identifier(.bcp47) == locale.identifier(.bcp47) }) {
             do { _ = try await AssetInventory.reserve(locale: locale) } catch { Log.speech.error("Locale reservation failed: \(error.localizedDescription, privacy: .public)") }
         }
         // Voice activity detection drives auto-stop. If it can't be prepared, dictation still works on text and level alone.
-        do { try await prepare(token: token, bridge: bridge, native: native, locale: locale, detect: true) }
+        do { try await prepare(token: token, bridge: bridge, native: native, locales: locales, vocabulary: vocabulary, detect: true) }
         catch is CancellationError { throw CancellationError() }
         catch {
             Log.speech.notice("Speech detector unavailable, continuing without it: \(error.localizedDescription, privacy: .public)")
@@ -92,18 +123,23 @@ import AudioToolbox
             if let analyzer { await analyzer.cancelAndFinishNow() }
             analyzer = nil
             guard token == generation else { throw CancellationError() }
-            try await prepare(token: token, bridge: bridge, native: native, locale: locale, detect: false)
+            try await prepare(token: token, bridge: bridge, native: native, locales: locales, vocabulary: vocabulary, detect: false)
         }
     }
 
-    private func prepare(token: UUID, bridge: AudioBridge, native: AVAudioFormat, locale: Locale, detect: Bool) async throws {
-        let transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+    private func prepare(token: UUID, bridge: AudioBridge, native: AVAudioFormat, locales: [Locale], vocabulary: [String], detect: Bool) async throws {
+        let preset = SpeechTranscriber.Preset.progressiveTranscription
+        let transcribers = locales.map {
+            SpeechTranscriber(locale: $0, transcriptionOptions: preset.transcriptionOptions, reportingOptions: preset.reportingOptions,
+                              attributeOptions: preset.attributeOptions.union([.transcriptionConfidence]))
+        }
         let detector = detect ? SpeechDetector(detectionOptions: .init(sensitivityLevel: .medium), reportResults: true) : nil
-        var modules: [any SpeechModule] = [transcriber]
+        var modules: [any SpeechModule] = transcribers
         if let detector { modules.insert(detector, at: 0) }
         if let download = try await AssetInventory.assetInstallationRequest(supporting: modules) {
             isDownloadingAssets = true
-            onStatus?("Downloading Apple’s English speech model. This happens once.")
+            let names = locales.map { Locale.current.localizedString(forLanguageCode: $0.language.languageCode?.identifier ?? "") ?? $0.identifier }
+            onStatus?("Downloading Apple’s speech model for \(names.joined(separator: " and ")). This happens once.")
             defer { isDownloadingAssets = false }
             try await download.downloadAndInstall()
         }
@@ -111,20 +147,38 @@ import AudioToolbox
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules, considering: native),
               let converter = AVAudioConverter(from: native, to: format) else { throw failure("No usable microphone input. Check your sound input in System Settings.") }
         let analyzer = SpeechAnalyzer(modules: modules)
+        let terms = Array(Set(vocabulary.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty && $0.count <= 60 })).prefix(200)
+        if !terms.isEmpty {
+            let context = AnalysisContext()
+            context.contextualStrings[.general] = Array(terms)
+            do { try await analyzer.setContext(context) } catch { Log.speech.notice("Vocabulary hints unavailable: \(error.localizedDescription, privacy: .public)") }
+        }
         try await analyzer.prepareToAnalyze(in: format)
         diagnostics?.openAudio(format: format)
-        diagnostics?.record(["event": "config", "locale": locale.identifier, "detector": detect, "inputRate": native.sampleRate, "inputChannels": Int(native.channelCount)])
+        diagnostics?.record(["event": "config", "locales": locales.map { $0.identifier(.bcp47) }, "detector": detect, "inputRate": native.sampleRate, "inputChannels": Int(native.channelCount)])
         guard token == generation else { await analyzer.cancelAndFinishNow(); throw CancellationError() }
         self.analyzer = analyzer
-        resultTasks = [Task {
-            for try await result in transcriber.results {
-                guard generation == token else { return }
-                let text = String(result.text.characters)
-                diagnostics?.record(["event": "text", "final": result.isFinal, "text": text, "start": result.range.start.seconds, "duration": result.range.duration.seconds])
-                if result.isFinal { committed += text; provisional = "" } else { provisional = text }
-                onText?(current, provisional)
+        lanes = locales.map { Lane(locale: $0.identifier(.bcp47)) }
+        leader = 0
+        resultTasks = zip(transcribers, lanes).map { transcriber, lane in
+            Task {
+                for try await result in transcriber.results {
+                    guard generation == token else { return }
+                    let text = String(result.text.characters)
+                    let confidence = Self.confidence(result.text)
+                    diagnostics?.record(["event": "text", "locale": lane.locale, "final": result.isFinal, "text": text, "confidence": confidence ?? -1,
+                                         "start": result.range.start.seconds, "duration": result.range.duration.seconds])
+                    if result.isFinal {
+                        lane.committed += text; lane.provisional = ""; lane.live = nil
+                        if let confidence, !text.isEmpty { lane.finals.append((confidence, text.count)) }
+                    } else {
+                        lane.provisional = text
+                        lane.live = confidence.map { ($0, text.count) }
+                    }
+                    publish()
+                }
             }
-        }]
+        }
         if let detector {
             resultTasks.append(Task {
                 for try await result in detector.results {
@@ -140,34 +194,41 @@ import AudioToolbox
         // Hands the buffered audio to the analyzer, then streams live.
         let buffered = bridge.activate(converter: converter, format: format, continuation: continuation)
         onReady?()
-        Log.speech.info("Recognizer ready at \(format.sampleRate, privacy: .public) Hz, detector: \(detect, privacy: .public), caught up \(buffered, format: .fixed(precision: 2), privacy: .public)s of audio")
+        Log.speech.info("Recognizer ready for \(self.lanes.map(\.locale).joined(separator: "+"), privacy: .public) at \(format.sampleRate, privacy: .public) Hz, detector: \(detect, privacy: .public), caught up \(buffered, format: .fixed(precision: 2), privacy: .public)s of audio")
     }
+
+    /// Shows the most confident language's view of the current sentence.
+    private func publish() {
+        guard !lanes.isEmpty else { return }
+        leader = Languages.leader(confidences: lanes.map(\.confidence), current: leader)
+        onText?(lanes[leader].current, lanes[leader].provisional)
+    }
+    private var pending: Bool { lanes.contains { !$0.provisional.isEmpty } }
 
     /// Ends the current utterance without stopping: finalizes what has been heard and returns it.
     /// The microphone and recognizer keep running for the next sentence.
-    func commitUtterance() async throws -> String {
+    func commitUtterance() async throws -> Sentence {
         let session = generation
         try await setupTask?.value
         guard session == generation, let analyzer else { throw CancellationError() }
-        // Let the recognizer close the sentence on its own first: forcing a cut mid-phrase produces
+        // Let the recognizers close the sentence on their own first: forcing a cut mid-phrase produces
         // leftover marks (",..") at the start of the next sentence and can clip the last word.
-        for _ in 0..<35 where !provisional.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
-        diagnostics?.record(["event": "commit", "forced": !provisional.isEmpty, "pending": provisional])
-        if !provisional.isEmpty {
+        for _ in 0..<35 where pending { try await Task.sleep(for: .milliseconds(20)) }
+        diagnostics?.record(["event": "commit", "forced": pending, "pending": lanes.map(\.provisional)])
+        if pending {
             try await analyzer.finalize(through: nil)
             // finalize() returns before the final results are consumed; wait briefly for them to arrive.
-            for _ in 0..<25 where !provisional.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+            for _ in 0..<25 where pending { try await Task.sleep(for: .milliseconds(20)) }
         }
         guard session == generation else { throw CancellationError() }
-        let text = current
-        diagnostics?.record(["event": "sentence", "text": text])
-        cutoff = committed.count
-        onText?("", provisional)
-        return text
+        let sentence = choose(includingVolatile: false)
+        lanes.forEach { $0.advance() }
+        publish()
+        return sentence
     }
 
-    /// Stops listening and returns the text of the final utterance.
-    func finish() async throws -> String {
+    /// Stops listening and returns the final utterance.
+    func finish() async throws -> Sentence {
         let session = generation
         let activeCapture = capture
         capture = nil
@@ -180,9 +241,19 @@ import AudioToolbox
         for task in resultTasks { try await task.value }
         guard session == generation else { throw CancellationError() }
         analyzer = nil; resultTasks = []; setupTask = nil
-        diagnostics?.record(["event": "finish", "text": current + provisional])
+        let sentence = choose(includingVolatile: true)
         diagnostics?.close(); diagnostics = nil
-        return current + provisional
+        return sentence
+    }
+    /// The most confident language's version of the current sentence.
+    private func choose(includingVolatile: Bool) -> Sentence {
+        guard !lanes.isEmpty else { return Sentence(text: "", locale: "") }
+        let index = Languages.bestIndex(lanes.map(\.confidence)) ?? leader
+        let lane = lanes[index]
+        let sentence = Sentence(text: lane.current + (includingVolatile ? lane.provisional : ""), locale: lane.locale, confidence: lane.confidence)
+        diagnostics?.record(["event": "sentence", "text": sentence.text, "locale": sentence.locale,
+                             "candidates": lanes.map { ["locale": $0.locale, "text": $0.current, "confidence": $0.confidence ?? -1] }])
+        return sentence
     }
     func cancel() {
         diagnostics?.record(["event": "cancel"])
@@ -196,6 +267,12 @@ import AudioToolbox
         if let analyzer { Task { await analyzer.cancelAndFinishNow() } }
         analyzer = nil
         isDownloadingAssets = false
+    }
+    /// Character-weighted mean of the recognizer's per-run confidence, when it reports one.
+    private static func confidence(_ text: AttributedString) -> Double? {
+        Languages.mean(text.runs.compactMap { run in
+            run.transcriptionConfidence.map { ($0, text[run.range].characters.count) }
+        })
     }
     private func failure(_ message: String) -> NSError { NSError(domain: "Wisp", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
 }

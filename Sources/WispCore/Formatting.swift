@@ -4,7 +4,13 @@ public enum Formatting {
     /// Deliberately narrow English rules. No inferred dates, tone changes, or paraphrasing.
     public static func clean(_ input: String) -> String {
         var text = input
-        text = text.replacingOccurrences(of: "(?i)\\b(?:um|uh|umm|uhh)\\b[, ]*", with: "", options: .regularExpression)
+        // A filler takes its commas with it: "we should, hmm, ship it" → "we should ship it".
+        text = text.replacingOccurrences(of: "(?:,\\s*)?" + Fillers.pattern + ",?\\s*", with: " ", options: .regularExpression)
+        text = text.replacingOccurrences(of: "[ \\t]{2,}", with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "^\\s+", with: "", options: .regularExpression)
+            .replacingOccurrences(of: " ([,.!?;:])", with: "$1", options: .regularExpression)
+        // Stutters: "the the", "I I". Skips words that legitimately repeat ("that that", "had had").
+        text = text.replacingOccurrences(of: "(?i)\\b(?!(?:that|had|is|do)\\b)([a-z']+)(?:[ ,]+\\1\\b)+", with: "$1", options: .regularExpression)
         text = transform(text, pattern: "(?i)\\b([0-9]{3,4})\\s*(a\\.?m\\.?|p\\.?m\\.?)(?![a-z])") { groups in
             guard let digits = Int(groups[1]), (1...12).contains(digits / 100), (0...59).contains(digits % 100) else { return groups[0] }
             return String(format: "%d:%02d %@", digits / 100, digits % 100, groups[2].lowercased().hasPrefix("a") ? "AM" : "PM")
@@ -20,9 +26,16 @@ public enum Formatting {
             guard let amount = number(groups[1]) else { return groups[0] }
             return "$\(amount)"
         }
+        // "300 dollars" (digits, as the on-device AI writes them) → "$300"
+        text = text.replacingOccurrences(of: "(?i)\\b(\\d[\\d,]*(?:\\.\\d+)?) dollars?\\b", with: "\\$$1", options: .regularExpression)
         let day = "Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday"
         text = text.replacingOccurrences(of: "(?i)\\b(?:\(day))[,]? (?:scratch that|no wait|I mean)[,]? (\(day))\\b", with: "$1", options: .regularExpression)
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Removing a leading "Um," must not leave the sentence starting in lowercase.
+        if let first = input.trimmingCharacters(in: .whitespaces).first, first.isUppercase, let start = text.first, start.isLowercase {
+            text = start.uppercased() + text.dropFirst()
+        }
+        return text
     }
     private static func number(_ input: String) -> Int? {
         let small = ["zero":0,"one":1,"two":2,"three":3,"four":4,"five":5,"six":6,"seven":7,"eight":8,"nine":9,"ten":10,"eleven":11,"twelve":12,"thirteen":13,"fourteen":14,"fifteen":15,"sixteen":16,"seventeen":17,"eighteen":18,"nineteen":19,"twenty":20,"thirty":30,"forty":40,"fifty":50,"sixty":60,"seventy":70,"eighty":80,"ninety":90]
@@ -48,5 +61,16 @@ public enum Formatting {
             if let range = Range(match.range, in: output) { output.replaceSubrange(range, with: replacement(groups)) }
         }
         return output
+    }
+}
+
+/// Hesitation sounds, shared by cleanup and by the live view that crosses them out.
+public enum Fillers {
+    /// um, umm, uh, uhh, uhm, er, erm, ah, hmm — any elongation.
+    public static let pattern = "(?i)\\b(?:u+m+|u+h+m*|e+r+m*|a+h+|h+m+)\\b"
+    private static let regex = try! NSRegularExpression(pattern: pattern)
+    /// Ranges of filler words in `text`, for display.
+    public static func ranges(in text: String) -> [Range<String.Index>] {
+        regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { Range($0.range, in: text) }
     }
 }

@@ -34,10 +34,12 @@ struct AnalyticsView: View {
                     StatTile(label: "Time saved \(range.phrase)", value: Self.duration(summary.secondsSaved), detail: "vs typing at \(Int(Usage.typingWordsPerMinute)) words a minute", trend: savedTrend, hero: true)
                         .frame(maxWidth: .infinity)
                     StatTile(label: "Words dictated", value: Self.compact(summary.words), detail: summary.dictations == 1 ? "in 1 dictation" : "in \(summary.dictations.formatted()) dictations")
-                        .frame(width: 168)
+                        .frame(width: 140)
+                    StatTile(label: "Fixed for you", value: summary.fixes.formatted(), detail: "fillers, repeats and corrections")
+                        .frame(width: 140)
                     StatTile(label: "Speaking pace", value: summary.speakingPace.map { "\(Int($0.rounded())) wpm" } ?? "—",
                              detail: summary.timesFasterThanTyping.map { String(format: "%.1f× faster than typing", $0) } ?? "Measured as you dictate")
-                        .frame(width: 168)
+                        .frame(width: 140)
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 HStack(alignment: .top, spacing: 10) {

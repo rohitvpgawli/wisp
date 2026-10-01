@@ -67,9 +67,14 @@ struct MainView: View {
                 Button { selection = title } label: {
                     HStack(spacing: 11) {
                         Image(systemName: icon).font(.system(size: 14)).frame(width: 18)
-                        Text(title).font(.system(size: 13, weight: selection == title ? .medium : .regular))
+                        Text(title).font(.system(size: 13, weight: selection == title ? .medium : .regular)).lineLimit(1).fixedSize()
                         Spacer()
                         if title == "History" && !model.saved.history.isEmpty { Text("\(model.saved.history.count)").font(.system(size: 10)).foregroundStyle(.tertiary) }
+                        if title == "Dictionary", let count = model.saved.suggestions?.count, count > 0 {
+                            Text("\(count)").font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
+                                .padding(.horizontal, 6).frame(height: 16).background(WispStyle.accent, in: Capsule())
+                                .accessibilityLabel("\(count) suggestions")
+                        }
                     }.foregroundStyle(selection == title ? WispStyle.accent : Color.secondary)
                         .padding(.horizontal, 12).frame(height: 38)
                         .background(selection == title ? WispStyle.accent.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 8))
@@ -199,6 +204,12 @@ struct MainView: View {
                     }.labelsHidden().frame(maxWidth: 190)
                 }.padding(16)
                 Divider()
+                HStack(alignment: .top) {
+                    settingDescription("Languages", model.languages.count > 1 ? "Wisp picks the right one for each sentence." : "Add a second language and Wisp detects which you're speaking.")
+                    Spacer()
+                    LanguagePicker(model: model)
+                }.padding(16)
+                Divider()
                 HStack {
                     settingDescription("Shortcut", "Press to dictate, or hold to talk.")
                     Spacer()
@@ -219,7 +230,7 @@ struct MainView: View {
                 Divider()
                 settingToggle("Copy only", "Keep text on your clipboard. Paste it yourself.", value: $model.copyOnly)
                 Divider()
-                settingToggle("Light cleanup", "Remove um and uh; format supported times and amounts.", value: $model.cleanup)
+                settingToggle("Smart cleanup", model.smartCleanupAvailable ? "Removes fillers and false starts, keeps your self-corrections, and fixes punctuation with Apple’s on-device AI. Nothing leaves your Mac." : "Removes um and uh and formats times and amounts. Turn on Apple Intelligence for AI cleanup.", value: $model.cleanup)
                 Divider()
                 settingToggle("Spoken punctuation", "Say “comma” or “new paragraph” to format text.", value: $model.commands)
             }
@@ -299,6 +310,29 @@ struct LibraryView: View {
                 Spacer(minLength: 12)
                 Button { adding.toggle() } label: { Label(snippets ? "Add snippet" : "Add word", systemImage: "plus") }.buttonStyle(SoftButtonStyle(prominent: true))
             }
+            if !snippets, let suggestions = model.saved.suggestions, !suggestions.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    sectionLabel("FROM YOUR EDITS")
+                    VStack(spacing: 0) {
+                        ForEach(suggestions) { item in
+                            HStack(spacing: 10) {
+                                Text(item.spoken).font(.system(size: 12)).foregroundStyle(.secondary).strikethrough(color: .secondary.opacity(0.6))
+                                Image(systemName: "arrow.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
+                                Text(item.written).font(.system(size: 12, weight: .medium))
+                                Spacer()
+                                Button("Dismiss") { model.dismissSuggestion(item) }.buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(.secondary)
+                                Button("Add") { model.acceptSuggestion(item) }.buttonStyle(SoftButtonStyle(prominent: true))
+                            }
+                            .padding(.horizontal, 16).padding(.vertical, 11)
+                            if item.id != suggestions.last?.id { Divider().padding(.leading, 16) }
+                        }
+                    }
+                    .background(WispStyle.surface, in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(WispStyle.accent.opacity(0.25), lineWidth: 1))
+                    Text("You corrected these after Wisp typed them. Add one and Wisp will hear and spell it your way. Wisp re-reads only the text it just typed, once, and learns nothing until you add it.")
+                        .font(.system(size: 10)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
             if adding {
                 VStack(alignment: .leading, spacing: 15) {
                     VStack(alignment: .leading, spacing: 6) { Text(snippets ? "When I say" : "When Wisp hears").font(.system(size: 11, weight: .medium)); TextField(snippets ? "insert my sign-off" : "wisp app", text: $spoken).textFieldStyle(.roundedBorder) }
@@ -310,7 +344,7 @@ struct LibraryView: View {
                     }
                 }.padding(20).background(WispStyle.surface, in: RoundedRectangle(cornerRadius: 13))
             }
-            if entries.isEmpty && !adding {
+            if entries.isEmpty && !adding && (snippets || (model.saved.suggestions ?? []).isEmpty) {
                 QuietEmptyState(icon: snippets ? "text.quote" : "character.book.closed", title: snippets ? "Your everyday phrases, on cue." : "Make introductions once.", detail: snippets ? "Save a sign-off, link, or a full reply.\nThen speak its name to insert it." : "Add the names and terms you use.\nWisp will remember how you spell them.")
             }
             ForEach(entries) { item in
@@ -387,5 +421,35 @@ struct Keycap: View {
             .frame(minWidth: label.count > 2 ? 40 : 20, minHeight: 20).padding(.horizontal, label.count > 2 ? 4 : 0)
             .background(WispStyle.surface, in: RoundedRectangle(cornerRadius: 4))
             .overlay(RoundedRectangle(cornerRadius: 4).stroke(WispStyle.line, lineWidth: 1))
+    }
+}
+
+/// Up to two languages as removable chips, plus a menu of everything Apple transcribes on this Mac.
+struct LanguagePicker: View {
+    @ObservedObject var model: Model
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(model.languages, id: \.self) { id in
+                HStack(spacing: 5) {
+                    Text(Model.shortLanguageName(id, among: model.languages)).font(.system(size: 11)).lineLimit(1)
+                    if model.languages.count > 1 {
+                        Button { model.toggleLanguage(id) } label: { Image(systemName: "xmark").font(.system(size: 8, weight: .bold)) }
+                            .buttonStyle(.plain).foregroundStyle(.secondary).help("Remove \(Model.languageName(id))")
+                    }
+                }
+                .padding(.horizontal, 9).frame(height: 24)
+                .background(WispStyle.accent.opacity(0.1), in: Capsule())
+            }
+            Menu {
+                ForEach(model.availableLanguages, id: \.self) { id in
+                    Toggle(Model.languageName(id), isOn: Binding(get: { model.languages.contains(id) }, set: { _ in model.toggleLanguage(id) }))
+                }
+            } label: {
+                Image(systemName: model.languages.count < 2 ? "plus" : "arrow.left.arrow.right").font(.system(size: 10, weight: .medium))
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .help(model.languages.count < 2 ? "Add a language" : "Change languages")
+            .disabled(model.availableLanguages.isEmpty)
+        }
     }
 }

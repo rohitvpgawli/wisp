@@ -12,8 +12,7 @@ public enum TextProcessor {
         var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard hasWords(text) else { return "" }
         text = Segmenting.tidy(text)
-        let trigger = text.trimmingCharacters(in: .punctuationCharacters).lowercased()
-        if let snippet = snippets.first(where: { !$0.spoken.isEmpty && $0.spoken.lowercased() == trigger }) { return snippet.written }
+        if let snippet = snippet(for: text, in: snippets) { return snippet }
         if cleanup { text = Formatting.clean(text) }
         for item in dictionary.sorted(by: { $0.spoken.count > $1.spoken.count }) where !item.spoken.isEmpty {
             text = replace(text, phrase: item.spoken, with: item.written)
@@ -35,6 +34,11 @@ public enum TextProcessor {
             for (token, literal) in protected { text = text.replacingOccurrences(of: token, with: literal) }
         }
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    /// The snippet whose trigger is the whole utterance, if any.
+    public static func snippet(for text: String, in snippets: [Replacement]) -> String? {
+        let trigger = Segmenting.tidy(text).trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines)).lowercased()
+        return snippets.first { !$0.spoken.isEmpty && $0.spoken.lowercased() == trigger }?.written
     }
     /// Whether recognized text contains any spoken content, as opposed to stray punctuation like "," or "…".
     public static func hasWords(_ text: String) -> Bool { text.contains { $0.isLetter || $0.isNumber } }

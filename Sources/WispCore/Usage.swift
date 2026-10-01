@@ -10,6 +10,9 @@ public struct DayUsage: Codable, Equatable {
     public var speakingSeconds = 0.0
     /// Words covered by `speakingSeconds`; entries backfilled from older history have no timing.
     public var timedWords = 0
+    /// Things Wisp fixed: fillers and stutters removed, corrections resolved, names and numbers corrected.
+    /// Optional so days saved before this existed still decode.
+    public var fixes: Int?
     public init(day: String) { self.day = day }
 }
 
@@ -28,11 +31,12 @@ public enum Usage {
     }
 
     /// Adds a sentence (or a whole dictation) to the day it happened.
-    public static func add(words: Int, speakingSeconds: Double?, newDictation: Bool, on date: Date, to days: inout [DayUsage], calendar: Calendar = .current) {
+    public static func add(words: Int, speakingSeconds: Double?, newDictation: Bool, fixes: Int = 0, on date: Date, to days: inout [DayUsage], calendar: Calendar = .current) {
         let key = dayKey(date, calendar: calendar)
         let index = days.firstIndex { $0.day == key } ?? { days.append(DayUsage(day: key)); return days.count - 1 }()
         days[index].words += words
         if newDictation { days[index].dictations += 1 }
+        if fixes != 0 { days[index].fixes = max(0, (days[index].fixes ?? 0) + fixes) }
         if let seconds = speakingSeconds, seconds > 0 {
             days[index].speakingSeconds += seconds
             days[index].timedWords += words
@@ -44,8 +48,9 @@ public enum Usage {
         public var dictations = 0
         public var speakingSeconds = 0.0
         public var timedWords = 0
-        public init(words: Int = 0, dictations: Int = 0, speakingSeconds: Double = 0, timedWords: Int = 0) {
-            self.words = words; self.dictations = dictations; self.speakingSeconds = speakingSeconds; self.timedWords = timedWords
+        public var fixes = 0
+        public init(words: Int = 0, dictations: Int = 0, speakingSeconds: Double = 0, timedWords: Int = 0, fixes: Int = 0) {
+            self.words = words; self.dictations = dictations; self.speakingSeconds = speakingSeconds; self.timedWords = timedWords; self.fixes = fixes
         }
         /// Seconds of typing avoided: what the words would take at typing speed, minus the time spent saying them.
         public var secondsSaved: Double {
@@ -65,7 +70,7 @@ public enum Usage {
         let keys = count.map { Set(dayKeys(endingAt: today, count: $0, calendar: calendar)) }
         return days.filter { keys?.contains($0.day) ?? true }.reduce(into: Summary()) { total, day in
             total.words += day.words; total.dictations += day.dictations
-            total.speakingSeconds += day.speakingSeconds; total.timedWords += day.timedWords
+            total.speakingSeconds += day.speakingSeconds; total.timedWords += day.timedWords; total.fixes += day.fixes ?? 0
         }
     }
     /// Words for each of the `count` days ending today, oldest first, with zero for quiet days.

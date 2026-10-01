@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import Combine
 import WispCore
+import FoundationModels
 
 typealias ViewState<Value> = SwiftUI.State<Value>
 
@@ -106,6 +107,8 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         }
         #if DEBUG
         if let directory = UserDefaults.standard.string(forKey: "WispSnapshot") { snapshot(to: directory); return }
+        if UserDefaults.standard.bool(forKey: "WispCleanupEval") { cleanupEval(); return }
+        if let directory = UserDefaults.standard.string(forKey: "WispSnapshotPages") { snapshotPages(to: directory); return }
         if let directory = UserDefaults.standard.string(forKey: "WispSnapshotAnalytics") { snapshotAnalytics(to: directory); return }
         #endif
         if !UserDefaults.standard.bool(forKey: "hasOpenedWisp") {
@@ -193,6 +196,48 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         if hud.frame != frame { hud.setFrame(frame, display: true) }
     }
     #if DEBUG
+    /// Renders the Dictionary and Settings tabs off-screen with sample suggestions and two languages. Never persisted.
+    private func snapshotPages(to directory: String) {
+        model.persistenceDisabled = true
+        model.saved.suggestions = [Replacement(spoken: "Pria", written: "Priya"), Replacement(spoken: "cubernetes", written: "Kubernetes")]
+        model.languages = ["en-US", "hi-IN"]
+        let canvas = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 680), styleMask: [.borderless], backing: .buffered, defer: false)
+        canvas.contentView = NSHostingView(rootView: MainView(model: model))
+        canvas.orderFrontRegardless()
+        Task { @MainActor in
+            for tab in ["Dictionary", "Settings"] {
+                model.requestedTab = tab
+                try? await Task.sleep(for: .seconds(1.5))
+                guard let view = canvas.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory).appendingPathComponent("page-\(tab.lowercased()).png"))
+            }
+            NSApp.terminate(nil)
+        }
+    }
+    /// Runs smart cleanup over tricky sentences and prints before/after with timing, then quits.
+    private func cleanupEval() {
+        let cleaner = SmartCleanup()
+        let samples = [
+            // Your 03:28 recording, exactly as recognized
+            "Hey, how's it going? I wanted to set up a meeting for Saturday. No, oh, let's make it Friday. And I'm trying to figure out how we can, no, no, sketch that. Let's focus on doing this the right way. No, that doesn't make sense. How about this? And and no, this way, please.",
+            "I wanted to set up a meeting for Saturday. No, oh, let's make it Friday.",
+            "I'm trying to figure out how we can, no, no, scratch that. Let's focus on doing this the right way.",
+        ]
+        Task { @MainActor in
+            print("available:", cleaner.isAvailable)
+            let model = SystemLanguageModel.default
+            print("languages:", model.supportedLanguages.compactMap { $0.languageCode?.identifier }.sorted().joined(separator: " "))
+            cleaner.prewarm()
+            try? await Task.sleep(for: .seconds(2))
+            for text in samples {
+                let start = ContinuousClock.now
+                let result = await cleaner.clean(text, locale: "en-US", timeout: .seconds(10))
+                print("\(ContinuousClock.now - start)\n  in:  \(text)\n  out: \(result ?? "(kept original)")")
+            }
+            NSApp.terminate(nil)
+        }
+    }
     /// Renders the Analytics tab with five weeks of synthetic usage (light and dark), then quits. Never persisted.
     private func snapshotAnalytics(to directory: String) {
         model.persistenceDisabled = true
@@ -201,7 +246,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         for offset in 0..<36 where offset % 6 != 3 {
             let date = calendar.date(byAdding: .day, value: -offset, to: Date())!
             let words = 180 + (offset * 97 % 640) + (35 - offset) * 14
-            Usage.add(words: words, speakingSeconds: Double(words) / 145 * 60, newDictation: true, on: date, to: &usage)
+            Usage.add(words: words, speakingSeconds: Double(words) / 145 * 60, newDictation: true, fixes: words / 60, on: date, to: &usage)
             if offset % 2 == 0 { Usage.add(words: words / 3, speakingSeconds: Double(words / 3) / 150 * 60, newDictation: true, on: date, to: &usage) }
         }
         model.saved.usage = usage
@@ -223,6 +268,11 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     /// Renders each notch state to PNG for visual review, then quits.
     private func snapshot(to directory: String) {
         renderingOffscreen = true
+        func capture(_ name: String) {
+            guard let view = hud.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory).appendingPathComponent("\(name).png"))
+        }
         Task { @MainActor in
             let short = "Hey, running five minutes late."
             let long = "Let’s move the design review to Thursday at ten, and can you ask Priya to bring the updated onboarding flows and the pricing page drafts so we can walk through them together"
@@ -240,6 +290,15 @@ typealias ViewState<Value> = SwiftUI.State<Value>
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory).appendingPathComponent("\(name).png"))
                 print("\(name): \(Int(visibleRect().width))×\(Int(visibleRect().height))")
             }
+            // Cleanup made visible: fillers crossed out live, then the receipt after insertion.
+            model.preview(.listening)
+            model.transcript = "Um, so I think, uh, we should ship the update on Friday"; model.volatileTail = " on Friday"
+            try? await Task.sleep(for: .seconds(1))
+            capture("8-live-fillers")
+            model.transcript = ""; model.volatileTail = ""
+            model.receipt = Receipt.marks(said: "Um, set up a meeting for Thursday. No, Friday. Scratch that, Saturday, budget three hundred dollars for Kubernetis.", inserted: "Set up a meeting for Saturday, budget $300 for Kubernetes.")
+            try? await Task.sleep(for: .seconds(1))
+            capture("9-receipt")
             // Glide check: a two-line transcript gains a third line; capture frames through the animation.
             model.preview(.listening)
             model.transcript = "Let’s move the design review to Thursday at ten, and can you ask Priya to bring"; model.volatileTail = ""

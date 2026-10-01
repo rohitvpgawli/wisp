@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import WispCore
 
 /// Bars that move with the voice. Each bar breathes on its own phase so the wave never looks frozen.
 struct VoiceWave: View {
@@ -35,6 +36,8 @@ struct NotchHeader: View {
     var shortcut = ""
     /// Briefly true after a sentence lands during a hands-free session.
     var inserted = false
+    /// Briefly true after "scratch that" removed the last sentence.
+    var removed = false
     var expand: () -> Void = {}
     var stop: () -> Void = {}
     /// Opening the microphone takes a moment; it looks exactly like listening so nothing flashes.
@@ -48,6 +51,7 @@ struct NotchHeader: View {
                         .contentTransition(.symbolEffect(.replace))
                     Group {
                         if phase == .ready { EmptyView() }
+                        else if removed && phase == .listening { Text("Removed") }
                         else if inserted && phase == .listening { Text("Inserted") }
                         else if listening {
                             if preview { Text("0:12") } else if let startedAt { Text(startedAt, style: .timer) } else { Text("0:00") }
@@ -73,16 +77,19 @@ struct NotchHeader: View {
         // Header content cross-fades between states instead of swapping.
         .animation(.easeInOut(duration: 0.22), value: phase)
         .animation(.easeInOut(duration: 0.22), value: inserted)
+        .animation(.easeInOut(duration: 0.22), value: removed)
     }
     var tint: Color {
         switch phase {
         case .recovery: return .orange
+        case .listening where removed: return .white.opacity(0.8)
         case .listening where inserted: return Color(red: 0.54, green: 0.86, blue: 0.66)
         case .listening, .preparing: return Color(red: 1, green: 0.38, blue: 0.45)
         default: return Color(red: 0.54, green: 0.86, blue: 0.66)
         }
     }
     var icon: String {
+        if removed && phase == .listening { return "arrow.uturn.backward.circle.fill" }
         if inserted && phase == .listening { return "checkmark.circle.fill" }
         switch phase { case .delivered: return "checkmark.circle.fill"; case .recovery: return "exclamationmark.circle.fill"; case .listening, .preparing: return "mic.fill"; default: return "waveform" }
     }
@@ -130,7 +137,7 @@ struct HUDView: View {
         guard model.showsBody else { return 0 }
         let textWidth = width - inset * 2
         if isLive(model) {
-            return 4 + textHeight(model.transcript, width: textWidth, size: textSize, maxLines: liveLines) + 10 + footerHeight + 14
+            return 4 + textHeight(liveString(model), width: textWidth, size: textSize, maxLines: liveLines) + 10 + footerHeight + 14
         }
         let text = textHeight(displayText(model), width: textWidth, size: textSize, maxLines: 4)
         let message = visibleMessage(model).isEmpty ? 0 : 10 + textHeight(visibleMessage(model), width: textWidth, size: messageSize, maxLines: 2)
@@ -155,7 +162,12 @@ struct HUDView: View {
         return gap(camera: camera, attached: attached, compact: true) + 2 * compactWing(model.shortcut.display)
     }
     @MainActor static func isLive(_ model: Model) -> Bool {
-        [.listening, .finishing].contains(model.phase) && !model.expanded
+        ([.listening, .finishing].contains(model.phase) || model.phase == .delivered && (model.receipt != nil || !model.message.isEmpty)) && !model.expanded
+    }
+    /// The words the live area shows: what's being said, or the receipt of what cleanup removed.
+    @MainActor static func liveString(_ model: Model) -> String {
+        if model.transcript.isEmpty, let receipt = model.receipt { return Receipt.plain(receipt) }
+        return model.transcript
     }
     @ObservedObject var model: Model
     var width: CGFloat
@@ -169,7 +181,7 @@ struct HUDView: View {
         VStack(spacing: 0) {
             NotchHeader(phase: model.phase, level: model.audioLevel, startedAt: model.startedAt, preview: model.isPreview,
                         cameraWidth: Self.gap(camera: cameraWidth, attached: attached, compact: compact), height: headerHeight,
-                        shortcut: model.shortcut.display, inserted: model.justInserted, expand: {
+                        shortcut: model.shortcut.display, inserted: model.justInserted, removed: model.justRemoved, expand: {
                 if model.phase == .ready { model.begin() } else { model.expanded.toggle() }
             }, stop: {
                 if model.phase == .listening { model.finish() } else if model.phase == .ready { model.begin() } else { model.expanded.toggle() }
@@ -198,8 +210,8 @@ struct HUDView: View {
     var live: some View {
         VStack(alignment: .leading, spacing: 10) {
             let textWidth = width - Self.inset * 2
-            let full = Self.textHeight(model.transcript, width: textWidth, size: Self.textSize, maxLines: 99)
-            let height = Self.textHeight(model.transcript, width: textWidth, size: Self.textSize, maxLines: Self.liveLines)
+            let full = Self.textHeight(Self.liveString(model), width: textWidth, size: Self.textSize, maxLines: 99)
+            let height = Self.textHeight(Self.liveString(model), width: textWidth, size: Self.textSize, maxLines: Self.liveLines)
             let overflowing = full > height
             // Grows to two lines, then the whole block slides up a line at a time as new lines wrap in.
             GlidingText(text: liveText.font(.system(size: Self.textSize)).lineSpacing(Self.lineSpacing),
@@ -219,13 +231,41 @@ struct HUDView: View {
         .padding(.horizontal, Self.inset).padding(.top, 4).padding(.bottom, 14)
         .frame(height: Self.bodyHeight(for: model, width: width), alignment: .top)
     }
+    /// Live words in white, the still-changing tail dimmed, and fillers crossed out as they're heard.
+    /// Between sentences it shows the receipt: the inserted sentence with what cleanup removed crossed out.
     var liveText: Text {
-        let tail = model.volatileTail
+        if model.transcript.isEmpty, let receipt = model.receipt {
+            var text = AttributedString()
+            for (index, mark) in receipt.enumerated() {
+                var word = AttributedString((index > 0 ? " " : "") + mark.text)
+                // Removed words stay visible but struck through; replacements glow in Wisp's purple.
+                word.foregroundColor = mark.removed ? .white.opacity(0.38) : mark.added ? Color(red: 0.76, green: 0.69, blue: 1) : .white.opacity(0.85)
+                if mark.removed { word.strikethroughStyle = .single }
+                text += word
+            }
+            return Text(text)
+        }
         if model.transcript.isEmpty { return Text("Listening…").foregroundStyle(.white.opacity(0.42)) }
-        let settled = String(model.transcript.dropLast(tail.count))
-        return Text("\(Text(settled).foregroundStyle(.white))\(Text(tail).foregroundStyle(.white.opacity(0.42)))")
+        let full = model.transcript
+        var text = AttributedString(full)
+        let settledCount = full.count - model.volatileTail.count
+        text.foregroundColor = .white
+        if settledCount < full.count {
+            text[text.index(text.startIndex, offsetByCharacters: settledCount)...].foregroundColor = .white.opacity(0.42)
+        }
+        for range in Fillers.ranges(in: full) {
+            guard let lower = AttributedString.Index(range.lowerBound, within: text), let upper = AttributedString.Index(range.upperBound, within: text) else { continue }
+            text[lower..<upper].strikethroughStyle = .single
+            text[lower..<upper].foregroundColor = .white.opacity(0.32)
+        }
+        return Text(text)
     }
     var status: String {
+        if model.phase == .delivered { return model.message.isEmpty ? "Inserted" : model.message }
+        if let receipt = model.receipt, model.transcript.isEmpty {
+            let fixes = Receipt.fixCount(receipt)
+            return fixes == 1 ? "Cleaned up 1 thing" : "Cleaned up \(fixes) things"
+        }
         if model.phase == .finishing { return model.copyOnly ? "Copying…" : model.reviewFirst ? "Preparing review…" : "Inserting…" }
         if !model.message.isEmpty && !model.isPreview { return model.message }
         if model.held { return "Release to insert" }

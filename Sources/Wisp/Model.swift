@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import WispCore
+import Speech
 
 struct Entry: Codable, Identifiable {
     var id = UUID()
@@ -16,6 +17,10 @@ struct SavedState: Codable {
     var history: [Entry] = []
     /// Daily totals behind Analytics. Counts only, kept even when history is off or cleared. Nil in files saved before Analytics.
     var usage: [DayUsage]?
+    /// Names and terms noticed in the person's own edits, waiting for them to add or dismiss.
+    var suggestions: [Replacement]?
+    /// Suggestions the person dismissed (Corrections.Suggestion.key), never offered again.
+    var dismissedSuggestions: [String]?
 }
 
 @MainActor final class Model: ObservableObject {
@@ -48,6 +53,10 @@ struct SavedState: Codable {
     /// Sentences inserted so far in this session, and a brief flag after each one for the notch.
     @Published var sentencesInserted = 0
     @Published var justInserted = false
+    /// Briefly true after "scratch that" removed the last sentence.
+    @Published var justRemoved = false
+    /// What cleanup removed from the sentence just inserted, shown crossed out for a moment.
+    @Published var receipt: [Receipt.Mark]?
     /// The resting pill shown between sessions.
     @Published var idleVisible = false
     /// Asks the Wisp window to switch to a tab, e.g. from the menu bar's Settings… item.
@@ -56,10 +65,18 @@ struct SavedState: Codable {
     @Published var saved = SavedState()
     @Published var shortcut: Shortcut = Model.loadShortcut()
     @Published var pauseDuration = UserDefaults.standard.object(forKey: "pauseDuration") as? Double ?? 2.0 { didSet { UserDefaults.standard.set(pauseDuration, forKey: "pauseDuration") } }
+    /// Languages the person dictates in (BCP-47), at most two. With two, each sentence goes to the more confident recognizer.
+    @Published var languages: [String] = UserDefaults.standard.stringArray(forKey: "languages") ?? [Locale.preferredLanguages.first ?? "en-US"] {
+        didSet { UserDefaults.standard.set(languages, forKey: "languages") }
+    }
+    /// Every language Apple can transcribe on this Mac, for the Settings picker.
+    @Published var availableLanguages: [String] = []
+    /// Language of the sentence most recently recognized, for language-aware cleanup.
+    private(set) var lastLocale = ""
     @Published var microphoneUID = UserDefaults.standard.string(forKey: "microphoneUID") ?? "" { didSet { UserDefaults.standard.set(microphoneUID, forKey: "microphoneUID") } }
     @Published var reviewFirst = UserDefaults.standard.bool(forKey: "review") { didSet { UserDefaults.standard.set(reviewFirst, forKey: "review") } }
     @Published var copyOnly = UserDefaults.standard.bool(forKey: "copyOnly") { didSet { UserDefaults.standard.set(copyOnly, forKey: "copyOnly") } }
-    @Published var cleanup = UserDefaults.standard.bool(forKey: "cleanup") { didSet { UserDefaults.standard.set(cleanup, forKey: "cleanup") } }
+    @Published var cleanup = UserDefaults.standard.object(forKey: "cleanup") as? Bool ?? true { didSet { UserDefaults.standard.set(cleanup, forKey: "cleanup") } }
     @Published var commands = UserDefaults.standard.bool(forKey: "commands") { didSet { UserDefaults.standard.set(commands, forKey: "commands") } }
     @Published var keepHistory = UserDefaults.standard.object(forKey: "history") as? Bool ?? true { didSet { UserDefaults.standard.set(keepHistory, forKey: "history") } }
     @Published var sound = UserDefaults.standard.object(forKey: "sound") as? Bool ?? true { didSet { UserDefaults.standard.set(sound, forKey: "sound") } }
@@ -69,6 +86,7 @@ struct SavedState: Codable {
     var registerShortcut: ((Shortcut) -> Bool)?
     var suspendShortcut: (() -> Void)?
     private let speech = SpeechSession()
+    private let smartCleanup = SmartCleanup()
     private var destination: Insertion.Destination?
     private var token = UUID()
     private var pendingStop = false
@@ -92,19 +110,29 @@ struct SavedState: Codable {
     private var needsTarget = false
     /// When the current sentence's speech began, for measuring speaking time (thinking pauses excluded).
     private var sentenceStart: Date?
+    /// The "add your language" hint shows at most once per session.
+    private var languageHintShown = false
+    /// Below this, a sentence probably wasn't in any language Wisp is listening for.
+    static let lowConfidence = 0.5
     private let path = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Wisp/state.json")
     var active: Bool { [.preparing, .listening, .finishing].contains(phase) }
     /// Review and copy-only modes handle one dictation at a time; otherwise a pause inserts the sentence and listening continues.
+    var smartCleanupAvailable: Bool { smartCleanup.isAvailable }
     var continuous: Bool { !reviewFirst && !copyOnly }
     /// Whether the notch should show its lower panel.
     var showsBody: Bool {
         if isPreview { return [.listening, .finishing, .review, .recovery].contains(phase) }
         if expanded || [.review, .recovery].contains(phase) { return true }
-        return [.listening, .finishing].contains(phase) && !(transcript.isEmpty && message.isEmpty)
+        if phase == .delivered { return receipt != nil || !message.isEmpty }
+        return [.listening, .finishing].contains(phase) && !(transcript.isEmpty && message.isEmpty && receipt == nil)
     }
 
     init() {
         if let data = try? Data(contentsOf: path), let stored = try? JSONDecoder().decode(SavedState.self, from: data) { saved = stored }
+        Task { [weak self] in
+            let ids = await SpeechTranscriber.supportedLocales.map { $0.identifier(.bcp47) }
+            self?.availableLanguages = ids.sorted { Self.languageName($0).localizedStandardCompare(Self.languageName($1)) == .orderedAscending }
+        }
         if saved.usage == nil {
             // First run with Analytics: count what history already holds (no timing, so pace starts fresh).
             var usage: [DayUsage] = []
@@ -127,6 +155,7 @@ struct SavedState: Codable {
                 destination = Insertion.capture()
                 if let name = destination?.name { targetName = name }
             }
+            if !text.isEmpty { receipt = nil }   // The next sentence takes over from the receipt.
             transcript = text; volatileTail = tail
         }
         speech.onVoiceActivity = { [weak self] speaking in
@@ -142,6 +171,25 @@ struct SavedState: Codable {
             if phase == .listening { message = "Microphone changed. Finishing with what was heard…"; finish() }
             else if phase == .preparing { recover("The microphone changed while starting. Try again.") }
         }
+    }
+    /// "Hindi (India)", or a friendlier name for the mixed Indian model.
+    static func languageName(_ id: String) -> String {
+        if id.hasPrefix("mul") { return "Indian languages + English (mixed)" }
+        return Locale.current.localizedString(forIdentifier: id) ?? id
+    }
+    /// "English" for a chip — with the region only when two chosen languages would otherwise read the same.
+    static func shortLanguageName(_ id: String, among chosen: [String]) -> String {
+        if id.hasPrefix("mul") { return "Indian + English" }
+        let locale = Locale(identifier: id)
+        let language = locale.language.languageCode?.identifier ?? id
+        let name = Locale.current.localizedString(forLanguageCode: language) ?? id
+        let clash = chosen.filter { Locale(identifier: $0).language.languageCode?.identifier == language }.count > 1
+        guard clash, let region = locale.region?.identifier else { return name }
+        return "\(name) (\(region))"
+    }
+    func toggleLanguage(_ id: String) {
+        if let index = languages.firstIndex(of: id) { if languages.count > 1 { languages.remove(at: index) } }
+        else { languages = Array((languages + [id]).suffix(WispCore.Languages.maxSelected)) }
     }
     var idleMessage: String { "Press \(shortcut.display) to dictate." }
 
@@ -186,6 +234,7 @@ struct SavedState: Codable {
         idleTimer?.cancel(); idleVisible = false
         // A new press always starts fresh, dismissing any result still on screen.
         if phase != .ready || isPreview { reset() }
+        if cleanup { smartCleanup.prewarm() }
         destination = Insertion.capture()
         targetName = destination?.name ?? "your app"
         Log.insertion.notice("Dictation target at start: \(self.destination?.name ?? "none (Wisp was active)", privacy: .public)")
@@ -194,7 +243,7 @@ struct SavedState: Codable {
         showHUD?()
         startTask = Task {
             do {
-                try await speech.start(microphoneUID: microphoneUID)
+                try await speech.start(microphoneUID: microphoneUID, locales: languages, vocabulary: saved.dictionary.map(\.written))
                 guard token == session else { return }
                 phase = .listening; startedAt = Date(); lastEvidence = Date()
                 if sound { NSSound(named: "Tink")?.play() }
@@ -248,13 +297,17 @@ struct SavedState: Codable {
             if finishRequested && token == session { finishRequested = false; finish() }
         }
         do {
-            let raw = try await speech.commitUtterance()
-            speech.note(["event": "raw", "text": raw])
+            let sentence = try await speech.commitUtterance()
+            let raw = sentence.text; lastLocale = sentence.locale
+            speech.note(["event": "raw", "text": raw, "locale": sentence.locale])
             guard token == session, phase == .listening else { return }
             lastEvidence = Date()
-            let text = process(raw)
+            if VoiceCommands.isUndo(raw) { await undoLast(session); return }
+            hintLanguageIfUnsure(sentence, session: session)
+            let text = await process(raw, locale: sentence.locale)
+            guard token == session, phase == .listening else { return }
             // Even with no words, a late period may still belong to the previous sentence.
-            try await insertSentence(text.isEmpty ? Segmenting.tidy(raw) : text, session: session, spoken: spoken)
+            try await insertSentence(text.isEmpty ? Segmenting.tidy(raw) : text, said: raw, session: session, spoken: spoken)
         } catch {
             guard token == session, !(error is CancellationError) else { return }
             recover(error.localizedDescription)
@@ -267,13 +320,13 @@ struct SavedState: Codable {
         return sentenceStart.map { max(0, lastEvidence.timeIntervalSince($0)) }
     }
     /// Adds to the Analytics totals. Only counts are stored.
-    private func tally(_ text: String, spoken: Double?, newDictation: Bool) {
+    private func tally(_ text: String, spoken: Double?, newDictation: Bool, fixes: Int = 0) {
         var usage = saved.usage ?? []
-        Usage.add(words: Usage.wordCount(text), speakingSeconds: spoken, newDictation: newDictation, on: Date(), to: &usage)
+        Usage.add(words: Usage.wordCount(text), speakingSeconds: spoken, newDictation: newDictation, fixes: fixes, on: Date(), to: &usage)
         saved.usage = usage
         persist()
     }
-    private func insertSentence(_ text: String, session: UUID, spoken: Double? = nil) async throws {
+    private func insertSentence(_ text: String, said: String, session: UUID, spoken: Double? = nil) async throws {
         // Started while Wisp itself was active: type into whatever app is focused now, if any.
         if destination == nil {
             destination = Insertion.capture()
@@ -296,20 +349,127 @@ struct SavedState: Codable {
             throw error
         }
         lastInserted = (piece, target)
+        learn(from: piece, in: target)
         sentencesInserted += 1
-        tally(piece, spoken: spoken, newDictation: sentencesInserted == 1)
+        let marks = Receipt.marks(said: Segmenting.tidy(said), inserted: piece.trimmingCharacters(in: .whitespaces))
+        tally(piece, spoken: spoken, newDictation: sentencesInserted == 1, fixes: Receipt.fixCount(marks))
         needsTarget = true
         record(piece, app: target.name)
         justInserted = true
+        showReceipt(marks, session: session)
         Task {
             try? await Task.sleep(for: .seconds(1.2))
             if token == session { justInserted = false }
         }
     }
-    private func process(_ raw: String) -> String {
-        TextProcessor.process(raw, commands: commands, cleanup: cleanup, dictionary: saved.dictionary, snippets: saved.snippets)
+    /// Snippets first (on exactly what was said), then cleanup — the on-device AI when available, otherwise the
+    /// simple rules — then dictionary spellings and spoken commands, so cleanup can't undo either.
+    private func process(_ raw: String, locale: String) async -> String {
+        guard TextProcessor.hasWords(raw) else { return "" }
+        if let snippet = TextProcessor.snippet(for: raw, in: saved.snippets) { return snippet }
+        var text = Segmenting.tidy(raw)
+        if cleanup, let cleaned = await smartCleanup.clean(text, locale: locale) {
+            speech.note(["event": "cleanup", "before": text, "after": cleaned])
+            text = cleaned
+        }
+        // The rules still run after the AI: they only format times and amounts it left in words.
+        let processed = TextProcessor.process(text, commands: commands, cleanup: cleanup, dictionary: saved.dictionary, snippets: [])
+        // Near-miss spellings of your own names and terms; real words are never touched.
+        return Vocabulary.correct(processed, terms: saved.dictionary.map(\.written), isWord: Self.isDictionaryWord)
+    }
+    /// Whether macOS's spell checker knows the word, so near-miss correction leaves it alone.
+    private static func isDictionaryWord(_ word: String) -> Bool {
+        NSSpellChecker.shared.checkSpelling(of: word, startingAt: 0).location == NSNotFound
     }
     /// Saves to history. Every sentence of a session accumulates in one entry, persisted as it goes.
+    /// A while after typing, re-reads that one field and offers any name or term the person corrected by hand.
+    /// Nothing is learned until they add it in the Dictionary tab.
+    private func learn(from piece: String, in destination: Insertion.Destination) {
+        Task {
+            try? await Task.sleep(for: .seconds(20))
+            guard let field = Insertion.text(of: destination) else { return }
+            let known = Set(saved.dictionary.map { $0.written.lowercased() } + (saved.suggestions ?? []).map { $0.written.lowercased() })
+            let dismissed = Set(saved.dismissedSuggestions ?? [])
+            let fresh = Corrections.suggest(inserted: piece, field: field)
+                .filter { !known.contains($0.meant.lowercased()) && !dismissed.contains($0.key) }
+            guard !fresh.isEmpty else { return }
+            Log.app.info("Noticed \(fresh.count, privacy: .public) corrected term(s) to suggest")
+            saved.suggestions = (saved.suggestions ?? []) + fresh.map { Replacement(spoken: $0.heard, written: $0.meant) }
+            persist()
+        }
+    }
+    func acceptSuggestion(_ item: Replacement) {
+        saved.suggestions?.removeAll { $0.id == item.id }
+        saved.dictionary.append(Replacement(spoken: item.spoken, written: item.written))
+        persist()
+    }
+    func dismissSuggestion(_ item: Replacement) {
+        saved.suggestions?.removeAll { $0.id == item.id }
+        saved.dismissedSuggestions = (saved.dismissedSuggestions ?? []) + [Corrections.Suggestion(heard: item.spoken, meant: item.written).key]
+        persist()
+    }
+    /// "Scratch that": removes the sentence Wisp just inserted, only if the field still ends with exactly that text.
+    private func undoLast(_ session: UUID) async {
+        guard let last = lastInserted else { show("Nothing to remove yet.", session: session); return }
+        await Insertion.waitForModifierRelease()
+        guard token == session else { return }
+        do {
+            try Insertion.removeLast(last.text, from: last.destination)
+        } catch {
+            speech.note(["event": "undo", "removed": false, "reason": error.localizedDescription])
+            show(error.localizedDescription, session: session)
+            return
+        }
+        speech.note(["event": "undo", "removed": true, "text": last.text])
+        lastInserted = nil
+        needsTarget = true
+        sentencesInserted = max(0, sentencesInserted - 1)
+        unrecord(last.text)
+        justRemoved = true
+        Task { try? await Task.sleep(for: .seconds(1.2)); if token == session { justRemoved = false } }
+    }
+    /// Shows what cleanup removed, crossed out, until the next sentence starts or a moment passes.
+    private func showReceipt(_ marks: [Receipt.Mark], session: UUID) {
+        guard Receipt.fixCount(marks) > 0 else { receipt = nil; return }
+        receipt = marks
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            if token == session && receipt == marks { receipt = nil }
+        }
+    }
+    /// A sentence the recognizer barely understood usually means another language. Suggest adding it, once.
+    private func hintLanguageIfUnsure(_ sentence: Sentence, session: UUID) {
+        guard !languageHintShown, languages.count < 2, let confidence = sentence.confidence, confidence < Self.lowConfidence,
+              Usage.wordCount(sentence.text) >= 3 else { return }
+        languageHintShown = true
+        speech.note(["event": "languageHint", "confidence": confidence])
+        let name = Locale.current.localizedString(forLanguageCode: Locale(identifier: languages.first ?? "en").language.languageCode?.identifier ?? "en") ?? "your language"
+        show("That didn’t sound like \(name). Add your language in Wisp Settings.", session: session, for: 5)
+    }
+    /// A short note in the notch that clears itself.
+    private func show(_ note: String, session: UUID, for seconds: Double = 3) {
+        message = note
+        Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            if token == session && message == note { message = "" }
+        }
+    }
+    /// Takes a removed sentence back out of the session's history entry and the Analytics counts.
+    private func unrecord(_ piece: String) {
+        var usage = saved.usage ?? []
+        Usage.add(words: -Usage.wordCount(piece), speakingSeconds: nil, newDictation: false, on: Date(), to: &usage)
+        saved.usage = usage
+        if let id = sessionEntry, let index = saved.history.firstIndex(where: { $0.id == id }) {
+            let trimmed = piece.trimmingCharacters(in: .whitespaces)
+            var entry = saved.history[index]
+            if entry.text.hasSuffix(trimmed) {
+                entry.text = String(entry.text.dropLast(trimmed.count)).trimmingCharacters(in: .whitespaces)
+                entry.sentences = max(0, (entry.sentences ?? 1) - 1)
+            }
+            if entry.text.isEmpty { saved.history.remove(at: index); sessionEntry = nil } else { saved.history[index] = entry }
+        }
+        persist()
+    }
     private func record(_ text: String, app: String) {
         guard keepHistory else { return }
         if let id = sessionEntry, let index = saved.history.firstIndex(where: { $0.id == id }) {
@@ -345,17 +505,31 @@ struct SavedState: Codable {
         }
         Task {
             do {
-                let raw = try await speech.finish()
+                let sentence = try await speech.finish()
+                let raw = sentence.text; lastLocale = sentence.locale
                 guard token == session, phase == .finishing else { return }
                 watchdog?.cancel()
-                let text = process(raw)
+                hintLanguageIfUnsure(sentence, session: session)
+                if continuous && VoiceCommands.isUndo(raw) {
+                    await undoLast(session)
+                    guard token == session else { return }
+                    if sentencesInserted == 0 { cancel(); return }
+                    phase = .delivered; message = ""
+                    Task { try? await Task.sleep(for: .seconds(1.2)); if token == session && phase == .delivered { cancel() } }
+                    return
+                }
+                let text = await process(raw, locale: sentence.locale)
+                guard token == session, phase == .finishing else { return }
                 transcript = text; volatileTail = ""
                 if continuous {
-                    if !text.isEmpty { try await insertSentence(text, session: session, spoken: spoken) }
+                    if !text.isEmpty { try await insertSentence(text, said: raw, session: session, spoken: spoken) }
                     guard sentencesInserted > 0 else { cancel(); return }
-                    phase = .delivered; message = ""
+                    if !languageHintShown { message = "" }
+                    phase = .delivered
+                    // Hold a little longer when there's something to read: what was cleaned up, or the language hint.
+                    let hold = receipt != nil || !message.isEmpty ? 3.0 : 1.2
                     Task {
-                        try? await Task.sleep(for: .seconds(1.2))
+                        try? await Task.sleep(for: .seconds(hold))
                         if token == session && phase == .delivered { cancel() }
                     }
                     return
@@ -426,7 +600,7 @@ struct SavedState: Codable {
         token = UUID(); startTask?.cancel(); watchdog?.cancel(); endpointer?.cancel(); speech.cancel()
         isPreview = false; expanded = false; audioLevel = 0; startedAt = nil; copied = false; pauseProgress = 0
         transcript = ""; volatileTail = ""; recognizerReadyAt = nil; detectorReporting = false; noiseGate = NoiseGate()
-        committing = false; finishRequested = false; sessionEntry = nil; lastInserted = nil; sentencesInserted = 0; justInserted = false; needsTarget = false; sentenceStart = nil
+        committing = false; finishRequested = false; sessionEntry = nil; lastInserted = nil; sentencesInserted = 0; justInserted = false; justRemoved = false; receipt = nil; languageHintShown = false; needsTarget = false; sentenceStart = nil
     }
     /// Ends whatever is happening and rests in the idle pill (or hides completely after a preview).
     func cancel() {

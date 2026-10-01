@@ -99,6 +99,50 @@ import Carbon
             try? await Task.sleep(for: .milliseconds(25))
         }
     }
+    /// Removes `piece` from just before the cursor, only after confirming through Accessibility that it is exactly
+    /// the text Wisp typed there. Anything less certain changes nothing and throws.
+    static func removeLast(_ piece: String, from destination: Destination) throws {
+        guard trusted else { throw failure("Enable Accessibility so Wisp can remove text.") }
+        try verify(destination)
+        guard let element = capture()?.element else { throw failure("Couldn’t check this field, so nothing was removed.") }
+        var value: CFTypeRef?
+        var range: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value) == .success, let text = value as? String,
+              AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &range) == .success, let range,
+              CFGetTypeID(range) == AXValueGetTypeID() else { throw failure("Couldn’t check this field, so nothing was removed.") }
+        var caret = CFRange()
+        guard AXValueGetValue(range as! AXValue, .cfRange, &caret), caret.length == 0 else { throw failure("Text is selected, so nothing was removed.") }
+        let length = (piece as NSString).length
+        let field = text as NSString
+        guard caret.location >= length, caret.location <= field.length,
+              field.substring(with: NSRange(location: caret.location - length, length: length)) == piece else {
+            throw failure("The text before your cursor changed, so nothing was removed.")
+        }
+        var target = CFRange(location: caret.location - length, length: length)
+        guard let selection = AXValueCreate(.cfRange, &target),
+              AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, selection) == .success else {
+            throw failure("This app doesn’t allow removing text, so nothing changed.")
+        }
+        // Confirm the app actually selected exactly that text before deleting it.
+        var check: CFTypeRef?
+        var selected = CFRange()
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &check) == .success, let check,
+              AXValueGetValue(check as! AXValue, .cfRange, &selected), selected.location == target.location, selected.length == target.length else {
+            throw failure("This app doesn’t allow removing text, so nothing changed.")
+        }
+        guard let source = CGEventSource(stateID: .privateState),
+              let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Delete), keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Delete), keyDown: false) else { return }
+        down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
+        Log.insertion.info("Removed the last sentence from \(destination.name, privacy: .public)")
+    }
+    /// The current text of the field a sentence was typed into, when the app exposes it.
+    static func text(of destination: Destination) -> String? {
+        guard trusted, let element = destination.element else { return nil }
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value) == .success else { return nil }
+        return value as? String
+    }
     /// Whether two snapshots point at the same text field in the same app.
     static func sameField(_ a: Destination, _ b: Destination) -> Bool {
         guard a.pid == b.pid else { return false }
