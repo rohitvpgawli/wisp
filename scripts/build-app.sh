@@ -1,0 +1,58 @@
+#!/bin/bash
+# Builds dist/Wisp.app.
+#   SIGN_IDENTITY  codesigning identity (default: first "Developer ID Application", then "Apple Development",
+#                  then the self-signed "Wisp Local Signing" certificate, else ad hoc)
+#   VERSION        marketing version (default 0.2.0)   BUILD  build number (default: git commit count)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+VERSION="${VERSION:-0.2.0}"
+BUILD="${BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
+mkdir -p .build/cache .build/module-cache
+export CLANG_MODULE_CACHE_PATH="$PWD/.build/module-cache"
+export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/module-cache"
+FLAGS=(-c release --arch arm64 --cache-path "$PWD/.build/cache" --disable-sandbox)
+swift build "${FLAGS[@]}"
+BIN="$(swift build "${FLAGS[@]}" --show-bin-path)/Wisp"
+
+APP="$PWD/dist/Wisp.app"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$BIN" "$APP/Contents/MacOS/Wisp"
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>Wisp</string>
+<key>CFBundleIdentifier</key><string>studio.wisp.mac</string>
+<key>CFBundleName</key><string>Wisp</string>
+<key>CFBundleDisplayName</key><string>Wisp</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>$VERSION</string>
+<key>CFBundleVersion</key><string>$BUILD</string>
+<key>LSMinimumSystemVersion</key><string>26.0</string>
+<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+<key>LSUIElement</key><true/>
+<key>NSHumanReadableCopyright</key><string>© $(date +%Y) Wisp</string>
+<key>NSMicrophoneUsageDescription</key><string>Wisp uses your microphone only when you start dictation. Speech is transcribed on this Mac.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Wisp turns your speech into text using Apple’s on-device speech model.</string>
+</dict></plist>
+PLIST
+
+if [ -z "${SIGN_IDENTITY:-}" ]; then
+  IDS="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+  pick() { { grep -o "\"$1[^\"]*\"" <<<"$IDS" || true; } | head -1 | tr -d '"'; }
+  SIGN_IDENTITY="$(pick "Developer ID Application")"
+  [ -n "$SIGN_IDENTITY" ] || SIGN_IDENTITY="$(pick "Apple Development")"
+  # A self-signed local certificate keeps a stable identity, so macOS remembers permissions across rebuilds.
+  if [ -z "$SIGN_IDENTITY" ]; then
+    SIGN_IDENTITY="$({ security find-identity -p codesigning 2>/dev/null | grep '"Wisp Local Signing"' || true; } | head -1 | awk '{print $2}')"
+  fi
+  [ -n "$SIGN_IDENTITY" ] || SIGN_IDENTITY="-"
+fi
+if [ "$SIGN_IDENTITY" = "-" ]; then
+  echo "warning: no signing identity found; signing ad hoc. macOS will forget Microphone and Accessibility permission after every rebuild." >&2
+  echo "         Set SIGN_IDENTITY or install an Apple Development certificate to keep permissions between builds." >&2
+fi
+codesign --force --options runtime --timestamp=none --entitlements Resources/Wisp.entitlements --sign "$SIGN_IDENTITY" "$APP"
+codesign --verify --strict "$APP"
+echo "Built $APP ($VERSION build $BUILD, signed: $SIGN_IDENTITY)"

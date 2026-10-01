@@ -1,0 +1,65 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+Wisp is a macOS (26+, Apple silicon) menu-bar dictation app: a global shortcut opens a notch HUD, Apple's on-device SpeechAnalyzer transcribes, and each sentence is pasted into the frontmost app when the speaker pauses. Swift Package, no third-party dependencies.
+
+## Commands
+
+```sh
+./scripts/build-app.sh          # release build → dist/Wisp.app (signed, hardened runtime)
+open dist/Wisp.app
+./scripts/test-core.sh          # behavioral checks for WispCore (no XCTest needed)
+swift build --arch arm64 --cache-path "$PWD/.build/cache" --disable-sandbox   # quick debug compile
+log stream --predicate 'subsystem == "studio.wisp.mac"'                        # app logs
+```
+
+- The dev Mac has **Command Line Tools only, no Xcode**. Consequences:
+  - XCTest is unavailable, so `swift test` doesn't run here. `scripts/test-core.sh` compiles `Sources/WispCore/*.swift` together with `scripts/test-core.swift` into one executable. There is no per-check filter; failures print `FAIL <name>`. When adding core behavior, add a check to `scripts/test-core.swift` **and** mirror it in `Tests/WispCoreTests` for Xcode environments (`swift test --filter <TestCase>`).
+  - SwiftUI's `@State` macro can't be expanded (missing SwiftUIMacros plugin). Use the project alias `@ViewState` (`typealias ViewState = SwiftUI.State` in `App.swift`).
+- Release/notarization: `SIGN_IDENTITY="Developer ID Application: …" ./scripts/release.sh` (needs a `wisp-notary` notarytool keychain profile).
+- Debug builds only (`.build/out/Products/Debug/Wisp`):
+  - `-WispSnapshot <dir>` renders every notch state, plus a frame sequence of the line-glide animation, to PNGs off-screen, then quits. Use this to check UI changes visually; `screencapture` lacks permission here.
+  - `-WispPreview listening` shows a notch state without the microphone.
+
+## Signing and permissions (read before debugging "it doesn't insert")
+
+macOS TCC binds Microphone/Accessibility grants to the code signature. `build-app.sh` prefers a Developer ID / Apple Development identity, then a self-signed **"Wisp Local Signing"** certificate in the login keychain, then ad hoc (with a warning). With ad hoc signing every rebuild invalidates permissions.
+
+The app logs `Accessibility trusted: true|false` at launch. If it's false while System Settings shows Wisp enabled, the stored TCC requirement is stale. tccd logs `SecStaticCodeCheckValidity … status: -67050` in that case. Fix with `tccutil reset Accessibility studio.wisp.mac` and re-grant; toggling the existing row doesn't help. Only one copy of the app should exist, because same bundle ID with different signatures fights over the entry.
+
+## Architecture
+
+Two targets: **`WispCore`**, pure Foundation logic that is fully testable, and **`Wisp`**, the app, which uses AppKit, SwiftUI, Speech and AVFoundation.
+
+### WispCore
+- `TextProcessor.process` is the text pipeline applied to each recognized sentence, in this order:
+  1. Reject fragments with no letters or digits (`hasWords`).
+  2. `Segmenting.tidy` collapses recognizer punctuation artifacts.
+  3. Whole-utterance snippet match, returned verbatim.
+  4. Optional `Formatting.clean`: fillers, times, amounts, weekday corrections.
+  5. Dictionary replacements (whole-word).
+  6. Opt-in spoken punctuation commands, with `literally` escapes.
+- `Endpointing.decide` is the hands-free auto-stop rule. It is the single source of truth for when a pause ends a sentence and when a silent session is dismissed. `NoiseGate` is a level-based fallback used only when Apple's speech detector isn't reporting.
+- `Segmenting.piece` / `Joining.separator` control how consecutive sentences join in the same field: spacing, and a late period re-attached to the previous sentence.
+
+### App
+- **`Model`** (`@MainActor ObservableObject`) owns the state machine (`Phase`: ready → preparing → listening → finishing → delivered/review/recovery) and session logic.
+  - **Shortcut:** press starts a session. Releasing after `holdThreshold` (0.5 s) means push-to-talk, so it finishes. A quick tap means hands-free. A second press finishes; Esc cancels back to the idle pill.
+  - **Continuous mode** (when neither review nor copy-only is on): the endpointing loop calls `commitSentence` on each pause. That calls `SpeechSession.commitUtterance()` → `TextProcessor` → `insertSentence`, and listening continues. All sentences of a session accumulate in one `Entry` in history, persisted after each sentence.
+  - **Cancellation:** async work captures a session `token` (a `UUID`) and bails if it changed. `SpeechSession` does the same with `generation`. Preserve this pattern when adding async steps.
+- **`SpeechSession`**:
+  - Opens the microphone first (`AudioCapture` actor around `AVAudioEngine`). `AudioBridge` queues buffers while the recognizer loads, then flushes them, so the first words aren't lost.
+  - Builds a `SpeechAnalyzer` with `SpeechTranscriber` (`.progressiveTranscription`) plus `SpeechDetector` for voice activity, falling back to transcriber-only if the detector fails to prepare.
+  - `commitUtterance()` ends a sentence *without* stopping: it waits for natural finalization, forces `analyzer.finalize(through: nil)` only if needed, and advances a character `cutoff` into the committed text. `onText` reports only text after the cutoff.
+- **`Insertion`** captures the target at sentence start: frontmost pid plus the AX focused element, with `AXManualAccessibility` set so Electron/Chromium expose it. `verify` requires the same app, refuses a provably different field or a secure field. Insertion pastes via the clipboard and a ⌘V `CGEvent` from a private event source, after `waitForModifierRelease`. The person's clipboard is restored after 1.5 s; `pendingRestore` keeps the *original* clipboard across back-to-back pastes.
+- **`Hotkeys`** registers one Carbon hotkey (press/release events) plus Esc monitors. `Shortcut` carries `problem` validation, which rejects ⌘-only combinations, Spotlight, Esc, and similar.
+- **`AppDelegate`** (`App.swift`) owns the menu bar item and the notch HUD `NSPanel`. **The HUD window is a fixed size and never resizes while visible**: resizing caused a one-frame "drop" glitch. All motion happens inside SwiftUI. Clicks outside the drawn shape pass through by toggling `ignoresMouseEvents` from mouse-move monitors against `visibleRect()`.
+- **`NotchView`**: `HUDView`'s static layout functions (`bodyHeight`, `layoutWidth`, `maxBodyHeight`, `textHeight`, `isCompact`) are shared by the view **and** the window/hit-testing math in `AppDelegate`. Change layout through them so both stay in sync.
+  - The idle pill is "compact": the camera gap plus two wings sized to the shortcut text.
+  - `GlidingText` drives the live-text line slide frame by frame with a critically damped spring curve, because SwiftUI's implicit animation cross-faded the text.
+- **`Diagnostics`** is an opt-in recorder (Settings → *Save recordings for troubleshooting*). Per session it writes `audio.caf`, in the analyzer's input format, and `events.jsonl` (raw recognizer results, VAD, commits, inserts) to `~/Library/Application Support/Wisp/Diagnostics/<timestamp>/`. It keeps the last 20 sessions. Use it to replay dictation-accuracy problems.
+
+### Persistence
+- `~/Library/Application Support/Wisp/state.json`: history (≤100), dictionary, snippets.
+- Preferences live in `UserDefaults`, domain `studio.wisp.mac`. The shortcut is stored as JSON under the key `shortcut`.

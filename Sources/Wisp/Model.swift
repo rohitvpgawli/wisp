@@ -1,0 +1,439 @@
+import AppKit
+import SwiftUI
+import WispCore
+
+struct Entry: Codable, Identifiable {
+    var id = UUID()
+    var date = Date()
+    var text: String
+    var app: String
+    /// Sentences inserted in this hands-free session (nil for entries saved before sessions existed).
+    var sentences: Int?
+}
+struct SavedState: Codable {
+    var dictionary: [Replacement] = []
+    var snippets: [Replacement] = []
+    var history: [Entry] = []
+}
+
+@MainActor final class Model: ObservableObject {
+    enum Phase: String { case delivered = "Paste sent", ready = "Ready", preparing = "Preparing", listening = "Listening", finishing = "Finishing", review = "Review", recovery = "Text saved" }
+    /// How long the shortcut must be held before release means "finish" rather than "keep listening hands-free".
+    static let holdThreshold: TimeInterval = 0.5
+    /// Hands-free dictation is dismissed if nothing is heard for this long after the recognizer is ready.
+    static let noSpeechTimeout: TimeInterval = 8
+    /// A hands-free session ends quietly after this long without speech once something has been inserted.
+    static let sessionIdleTimeout: TimeInterval = 20
+    /// Upper bound for one session, as a safety net for a forgotten open microphone.
+    static let sessionLimit: TimeInterval = 15 * 60
+    /// After a session, the notch rests in a quiet "Ready" state this long before tucking away.
+    static let idleLinger: TimeInterval = 120
+    @Published var expanded = false
+    @Published var isPreview = false
+    @Published var audioLevel: Double = 0
+    @Published var startedAt: Date?
+    @Published var targetName = "your app"
+    @Published var copied = false
+    /// True while the shortcut is physically held (push-to-talk). Auto-stop waits until it is released.
+    @Published var held = false
+    @Published var phase: Phase = .ready
+    /// Everything recognized so far; `volatileTail` is the trailing part that may still be revised.
+    @Published var transcript = ""
+    @Published var volatileTail = ""
+    /// 0 while speaking, rising to 1 as a pause approaches the auto-stop point.
+    @Published var pauseProgress: Double = 0
+    @Published var message = ""
+    /// Sentences inserted so far in this session, and a brief flag after each one for the notch.
+    @Published var sentencesInserted = 0
+    @Published var justInserted = false
+    /// The resting pill shown between sessions.
+    @Published var idleVisible = false
+    /// Asks the Wisp window to switch to a tab, e.g. from the menu bar's Settings… item.
+    @Published var requestedTab: String?
+    private var idleTimer: Task<Void, Never>?
+    @Published var saved = SavedState()
+    @Published var shortcut: Shortcut = Model.loadShortcut()
+    @Published var pauseDuration = UserDefaults.standard.object(forKey: "pauseDuration") as? Double ?? 2.0 { didSet { UserDefaults.standard.set(pauseDuration, forKey: "pauseDuration") } }
+    @Published var microphoneUID = UserDefaults.standard.string(forKey: "microphoneUID") ?? "" { didSet { UserDefaults.standard.set(microphoneUID, forKey: "microphoneUID") } }
+    @Published var reviewFirst = UserDefaults.standard.bool(forKey: "review") { didSet { UserDefaults.standard.set(reviewFirst, forKey: "review") } }
+    @Published var copyOnly = UserDefaults.standard.bool(forKey: "copyOnly") { didSet { UserDefaults.standard.set(copyOnly, forKey: "copyOnly") } }
+    @Published var cleanup = UserDefaults.standard.bool(forKey: "cleanup") { didSet { UserDefaults.standard.set(cleanup, forKey: "cleanup") } }
+    @Published var commands = UserDefaults.standard.bool(forKey: "commands") { didSet { UserDefaults.standard.set(commands, forKey: "commands") } }
+    @Published var keepHistory = UserDefaults.standard.object(forKey: "history") as? Bool ?? true { didSet { UserDefaults.standard.set(keepHistory, forKey: "history") } }
+    @Published var sound = UserDefaults.standard.object(forKey: "sound") as? Bool ?? true { didSet { UserDefaults.standard.set(sound, forKey: "sound") } }
+    var showHUD: (() -> Void)?
+    var hideHUD: (() -> Void)?
+    /// Registers a global shortcut; false when another app owns it.
+    var registerShortcut: ((Shortcut) -> Bool)?
+    var suspendShortcut: (() -> Void)?
+    private let speech = SpeechSession()
+    private var destination: Insertion.Destination?
+    private var token = UUID()
+    private var pendingStop = false
+    private var holdStart: Date?
+    /// Tracks the physical key so auto-repeat presses while holding aren't read as "press again to finish".
+    private var keyDown = false
+    private var startTask: Task<Void, Never>?
+    private var watchdog: Task<Void, Never>?
+    private var endpointer: Task<Void, Never>?
+    // Endpointing evidence
+    private var lastEvidence = Date()
+    private var recognizerReadyAt: Date?
+    private var detectorReporting = false
+    private var noiseGate = NoiseGate()
+    // Hands-free session
+    private var committing = false
+    private var finishRequested = false
+    private var sessionEntry: UUID?
+    private var lastInserted: (text: String, destination: Insertion.Destination)?
+    /// Set after each inserted sentence: the next one targets wherever the person is typing when they start it.
+    private var needsTarget = false
+    private let path = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Wisp/state.json")
+    var active: Bool { [.preparing, .listening, .finishing].contains(phase) }
+    /// Review and copy-only modes handle one dictation at a time; otherwise a pause inserts the sentence and listening continues.
+    var continuous: Bool { !reviewFirst && !copyOnly }
+    /// Whether the notch should show its lower panel.
+    var showsBody: Bool {
+        if isPreview { return [.listening, .finishing, .review, .recovery].contains(phase) }
+        if expanded || [.review, .recovery].contains(phase) { return true }
+        return [.listening, .finishing].contains(phase) && !(transcript.isEmpty && message.isEmpty)
+    }
+
+    init() {
+        if let data = try? Data(contentsOf: path), let stored = try? JSONDecoder().decode(SavedState.self, from: data) { saved = stored }
+        message = idleMessage
+        speech.onLevel = { [weak self] level in self?.heard(level: level) }
+        speech.onText = { [weak self] final, tail in
+            guard let self, phase == .listening || phase == .finishing else { return }
+            // The recognizer sometimes emits bare punctuation between sentences; it isn't speech.
+            let text = TextProcessor.hasWords(final + tail) ? final + tail : ""
+            let tail = text.isEmpty ? "" : tail
+            if text != transcript { lastEvidence = Date() }
+            // Each new sentence goes wherever the person is typing when they start saying it.
+            if needsTarget, !text.isEmpty {
+                needsTarget = false
+                destination = Insertion.capture()
+                if let name = destination?.name { targetName = name }
+            }
+            transcript = text; volatileTail = tail
+        }
+        speech.onVoiceActivity = { [weak self] speaking in
+            guard let self else { return }
+            detectorReporting = true
+            if speaking { lastEvidence = Date() }
+        }
+        speech.onReady = { [weak self] in self?.recognizerReadyAt = Date() }
+        speech.onStatus = { [weak self] in self?.message = $0 }
+        speech.onFailure = { [weak self] error in self?.recover(error) }
+        speech.onInterrupted = { [weak self] in
+            guard let self else { return }
+            if phase == .listening { message = "Microphone changed. Finishing with what was heard…"; finish() }
+            else if phase == .preparing { recover("The microphone changed while starting. Try again.") }
+        }
+    }
+    var idleMessage: String { "Press \(shortcut.display) to dictate." }
+
+    // MARK: Shortcut
+
+    func press() {
+        guard !keyDown else { return }
+        keyDown = true
+        if active { holdStart = nil; held = false; finish(); return }
+        holdStart = Date(); held = true
+        begin()
+    }
+    func release() {
+        keyDown = false
+        guard let start = holdStart else { return }
+        holdStart = nil; held = false
+        guard active else { return }
+        if Date().timeIntervalSince(start) >= Self.holdThreshold { finish() }
+        else { lastEvidence = Date() }   // A tap: keep listening hands-free; the pause clock starts now.
+    }
+    /// Validates, registers, and saves a new shortcut. Returns an explanation when it can't be used.
+    func setShortcut(_ new: Shortcut) -> String? {
+        if let problem = new.problem { _ = registerShortcut?(shortcut); return problem }
+        guard registerShortcut?(new) ?? false else {
+            _ = registerShortcut?(shortcut)
+            return "\(new.display) is already used by another app. Try a different combination."
+        }
+        shortcut = new
+        if let data = try? JSONEncoder().encode(new) { UserDefaults.standard.set(data, forKey: "shortcut") }
+        if phase == .ready { message = idleMessage }
+        return nil
+    }
+    private static func loadShortcut() -> Shortcut {
+        guard let data = UserDefaults.standard.data(forKey: "shortcut"), let stored = try? JSONDecoder().decode(Shortcut.self, from: data) else { return .standard }
+        return stored
+    }
+
+    // MARK: Dictation
+
+    func begin() {
+        guard !active || isPreview else { return }
+        idleTimer?.cancel(); idleVisible = false
+        // A new press always starts fresh, dismissing any result still on screen.
+        if phase != .ready || isPreview { reset() }
+        destination = Insertion.capture()
+        targetName = destination?.name ?? "your app"
+        Log.insertion.notice("Dictation target at start: \(self.destination?.name ?? "none (Wisp was active)", privacy: .public)")
+        phase = .preparing; message = ""; pendingStop = false
+        let session = UUID(); token = session
+        showHUD?()
+        startTask = Task {
+            do {
+                try await speech.start(microphoneUID: microphoneUID)
+                guard token == session else { return }
+                phase = .listening; startedAt = Date(); lastEvidence = Date()
+                if sound { NSSound(named: "Tink")?.play() }
+                watchdog = Task {
+                    try? await Task.sleep(for: .seconds(Self.sessionLimit))
+                    guard !Task.isCancelled, token == session, phase == .listening else { return }
+                    message = "Sessions stop after 15 minutes."
+                    finish()
+                }
+                startEndpointing(session)
+                if pendingStop { finish() }
+            } catch {
+                guard token == session, !(error is CancellationError) else { return }
+                recover(error.localizedDescription)
+            }
+        }
+    }
+    /// Hands-free auto-stop. Runs only while the shortcut is not held.
+    private func startEndpointing(_ session: UUID) {
+        endpointer = Task {
+            while !Task.isCancelled, token == session, phase == .listening {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard token == session, phase == .listening else { return }
+                if isPreview || committing { continue }
+                let quiet = sentencesInserted > 0 ? Self.sessionIdleTimeout : Self.noSpeechTimeout
+                switch Endpointing.decide(now: Date(), lastEvidence: lastEvidence, hasText: !transcript.isEmpty, recognizerReadyAt: recognizerReadyAt,
+                                          held: held, pause: pauseDuration, noSpeechTimeout: quiet) {
+                case .listen(let progress): if pauseProgress != progress { pauseProgress = progress }
+                case .finish:
+                    if continuous { await commitSentence(session) } else { finish(); return }
+                case .dismiss:
+                    Log.speech.info("Quiet for \(quiet, privacy: .public)s; ending session after \(self.sentencesInserted, privacy: .public) sentences")
+                    if sentencesInserted > 0 && sound { NSSound(named: "Pop")?.play() }
+                    cancel(); return
+                }
+            }
+        }
+    }
+    /// Microphone level drives the waveform, and stands in for voice activity only when Apple's detector isn't reporting.
+    private func heard(level: Double) {
+        guard phase == .listening || phase == .preparing else { return }
+        audioLevel = level
+        if noiseGate.isSpeech(level) && !detectorReporting { lastEvidence = Date() }
+    }
+    /// A pause in a hands-free session: insert the sentence and keep listening for the next one.
+    private func commitSentence(_ session: UUID) async {
+        committing = true; pauseProgress = 0
+        defer {
+            committing = false
+            if finishRequested && token == session { finishRequested = false; finish() }
+        }
+        do {
+            let raw = try await speech.commitUtterance()
+            speech.note(["event": "raw", "text": raw])
+            guard token == session, phase == .listening else { return }
+            lastEvidence = Date()
+            let text = process(raw)
+            // Even with no words, a late period may still belong to the previous sentence.
+            try await insertSentence(text.isEmpty ? Segmenting.tidy(raw) : text, session: session)
+        } catch {
+            guard token == session, !(error is CancellationError) else { return }
+            recover(error.localizedDescription)
+        }
+    }
+    /// Types one sentence, joined naturally to the previous one when it lands in the same field.
+    private func insertSentence(_ text: String, session: UUID) async throws {
+        // Started while Wisp itself was active: type into whatever app is focused now, if any.
+        if destination == nil {
+            destination = Insertion.capture()
+            if let name = destination?.name { targetName = name; Log.insertion.notice("Dictation target at insert: \(name, privacy: .public)") }
+        }
+        guard let target = destination else {
+            transcript = text
+            throw NSError(domain: "Wisp", code: 3, userInfo: [NSLocalizedDescriptionKey: "Wisp was the active app, so there was nowhere to type. Copy your text below."])
+        }
+        let sameField = lastInserted.map { Insertion.sameField($0.destination, target) } ?? false
+        let piece = Segmenting.piece(after: lastInserted?.text, next: text, sameField: sameField)
+        speech.note(["event": "insert", "processed": text, "piece": piece, "app": target.name])
+        guard !piece.isEmpty else { return }
+        await Insertion.waitForModifierRelease()
+        guard token == session else { throw CancellationError() }
+        do { try Insertion.insert(piece, into: target) }
+        catch {
+            Log.insertion.error("Insertion refused: \(error.localizedDescription, privacy: .public)")
+            transcript = text; volatileTail = ""
+            throw error
+        }
+        lastInserted = (piece, target)
+        sentencesInserted += 1
+        needsTarget = true
+        record(piece, app: target.name)
+        justInserted = true
+        Task {
+            try? await Task.sleep(for: .seconds(1.2))
+            if token == session { justInserted = false }
+        }
+    }
+    private func process(_ raw: String) -> String {
+        TextProcessor.process(raw, commands: commands, cleanup: cleanup, dictionary: saved.dictionary, snippets: saved.snippets)
+    }
+    /// Saves to history. Every sentence of a session accumulates in one entry, persisted as it goes.
+    private func record(_ text: String, app: String) {
+        guard keepHistory else { return }
+        if let id = sessionEntry, let index = saved.history.firstIndex(where: { $0.id == id }) {
+            var entry = saved.history[index]
+            entry.text += Segmenting.piece(after: entry.text, next: text, sameField: true)
+            if !entry.app.components(separatedBy: ", ").contains(app) { entry.app += ", \(app)" }
+            entry.sentences = (entry.sentences ?? 1) + 1
+            saved.history[index] = entry
+        } else {
+            let entry = Entry(text: Segmenting.piece(after: nil, next: text, sameField: true), app: app, sentences: 1)
+            sessionEntry = entry.id
+            saved.history.insert(entry, at: 0)
+            saved.history = Array(saved.history.prefix(100))
+        }
+        persist()
+    }
+    func finish() {
+        if isPreview { cancel(); return }
+        if phase == .preparing { pendingStop = true; return }
+        guard phase == .listening else { return }
+        if committing { finishRequested = true; return }
+        endpointer?.cancel(); watchdog?.cancel()
+        phase = .finishing; audioLevel = 0; pauseProgress = 0; held = false
+        if sound { NSSound(named: "Pop")?.play() }
+        let session = token
+        watchdog = Task {
+            try? await Task.sleep(for: .seconds(20))
+            // A first-run model download can legitimately take longer.
+            while !Task.isCancelled, token == session, speech.isDownloadingAssets { try? await Task.sleep(for: .seconds(1)) }
+            guard !Task.isCancelled, token == session, phase == .finishing else { return }
+            recover("Finishing took too long. The text received so far is below.")
+        }
+        Task {
+            do {
+                let raw = try await speech.finish()
+                guard token == session, phase == .finishing else { return }
+                watchdog?.cancel()
+                let text = process(raw)
+                transcript = text; volatileTail = ""
+                if continuous {
+                    if !text.isEmpty { try await insertSentence(text, session: session) }
+                    guard sentencesInserted > 0 else { cancel(); return }
+                    phase = .delivered; message = ""
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.2))
+                        if token == session && phase == .delivered { cancel() }
+                    }
+                    return
+                }
+                guard !text.isEmpty else { cancel(); return }
+                record(text, app: destination?.name ?? "Copy")
+                if copyOnly { Insertion.copy(transcript); phase = .review; message = "Copied. Paste wherever you need it." }
+                else if reviewFirst { phase = .review; message = "Review, then insert into \(targetName)." }
+                else { await deliver() }
+            } catch { if token == session, !(error is CancellationError) { recover(error.localizedDescription) } }
+        }
+    }
+    func insert() {
+        if isPreview { cancel(); return }
+        Task { await deliver() }
+    }
+    private func deliver() async {
+        guard !transcript.isEmpty else { return }
+        // Started while Wisp itself was active: type into whatever app is focused now, if any.
+        if destination == nil {
+            destination = Insertion.capture()
+            if let name = destination?.name { targetName = name; Log.insertion.notice("Dictation target at finish: \(name, privacy: .public)") }
+        }
+        guard destination != nil else {
+            phase = .review; message = "Wisp was the active app, so there was nowhere to type. Copy your text below."
+            return
+        }
+        let session = token
+        await Insertion.waitForModifierRelease()
+        guard token == session else { return }
+        do {
+            try Insertion.insert(transcript, into: destination)
+            phase = .delivered; message = ""
+            Task {
+                try? await Task.sleep(for: .seconds(1.2))
+                if token == session && phase == .delivered { cancel() }
+            }
+        } catch {
+            guard token == session else { return }
+            Log.insertion.error("Insertion refused: \(error.localizedDescription, privacy: .public)")
+            phase = .recovery; message = error.localizedDescription; showHUD?()
+        }
+    }
+    func preview(_ state: Phase) {
+        guard !active || isPreview else { return }
+        cancel()
+        isPreview = true
+        targetName = "Notes"
+        startedAt = Date().addingTimeInterval(-12)
+        audioLevel = state == .listening ? 0.65 : 0
+        switch state {
+        case .listening: transcript = "Let’s move the design review to Thursday at ten and"; volatileTail = " and"
+        case .finishing, .review, .recovery: transcript = "Let’s move the design review to Thursday at ten."; volatileTail = ""
+        default: transcript = ""; volatileTail = ""
+        }
+        pauseProgress = state == .listening ? 0.35 : 0
+        message = "Preview · Microphone off"
+        phase = state
+        showHUD?()
+    }
+    func copyTranscript() {
+        Insertion.copy(transcript); copied = true
+    }
+    /// Menu-bar start/stop: always hands-free.
+    func toggle() { active ? finish() : begin() }
+    private func reset() {
+        token = UUID(); startTask?.cancel(); watchdog?.cancel(); endpointer?.cancel(); speech.cancel()
+        isPreview = false; expanded = false; audioLevel = 0; startedAt = nil; copied = false; pauseProgress = 0
+        transcript = ""; volatileTail = ""; recognizerReadyAt = nil; detectorReporting = false; noiseGate = NoiseGate()
+        committing = false; finishRequested = false; sessionEntry = nil; lastInserted = nil; sentencesInserted = 0; justInserted = false; needsTarget = false
+    }
+    /// Ends whatever is happening and rests in the idle pill (or hides completely after a preview).
+    func cancel() {
+        let wasPreview = isPreview
+        reset()
+        holdStart = nil; held = false
+        phase = .ready; message = idleMessage
+        if wasPreview { hideIdle() } else { showIdle() }
+    }
+    /// Shows the resting pill for a couple of minutes so the next session is one keypress away.
+    func showIdle() {
+        idleVisible = true
+        showHUD?()
+        idleTimer?.cancel()
+        idleTimer = Task {
+            try? await Task.sleep(for: .seconds(Self.idleLinger))
+            guard !Task.isCancelled, phase == .ready else { return }
+            hideIdle()
+        }
+    }
+    func hideIdle() {
+        idleTimer?.cancel()
+        idleVisible = false
+        if phase == .ready { hideHUD?() }
+    }
+    func recover(_ error: String) {
+        Log.app.error("Recovered from failure: \(error, privacy: .public)")
+        token = UUID(); watchdog?.cancel(); endpointer?.cancel(); speech.cancel()
+        held = false; holdStart = nil; pauseProgress = 0; volatileTail = ""; committing = false; finishRequested = false; justInserted = false
+        phase = .recovery; message = error; showHUD?()
+    }
+    func persist() {
+        do {
+            try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(saved).write(to: path, options: .atomic)
+        } catch { message = "Could not save local data: \(error.localizedDescription)" }
+    }
+}
