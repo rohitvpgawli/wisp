@@ -55,11 +55,12 @@ Compiles the `WispCore` sources with `scripts/test-core.swift` and runs its beha
 - Paste-based insertion that works in native, Chrome and Electron apps; refuses password fields and won't type if you switched apps mid-sentence. Your clipboard is restored afterwards.
 - Configurable global shortcut, with combinations that would break other apps (⌘S, Spotlight) refused.
 - Dictionary replacements, whole-phrase snippets, opt-in spoken punctuation, and optional light cleanup (filler words, times, amounts).
+- **Analytics**: time saved versus typing, words dictated, measured speaking pace, words per day, and a 28-day activity grid with your streak. Speaking time is measured per sentence, so thinking pauses don't count.
 - Local history (last 100 sessions), microphone picker, sound cues, launch at login.
 
 ## Privacy
 
-History, dictionary and snippets are stored as local JSON at `~/Library/Application Support/Wisp/state.json`. Audio is processed in memory and discarded. The one exception is **Save recordings for troubleshooting** (off by default): it keeps each session's audio, exactly as the recognizer heard it, plus a log of recognizer events in `~/Library/Application Support/Wisp/Diagnostics`, limited to the last 20 sessions. Wisp has no telemetry and no network code; Apple manages speech model downloads.
+History, dictionary, snippets and the daily counts behind Analytics (numbers only, no text) are stored as local JSON at `~/Library/Application Support/Wisp/state.json`. Audio is processed in memory and discarded. The one exception is **Save recordings for troubleshooting** (off by default): it keeps each session's audio, exactly as the recognizer heard it, plus a log of recognizer events in `~/Library/Application Support/Wisp/Diagnostics`, limited to the last 20 sessions. Wisp has no telemetry and no network code; Apple manages speech model downloads.
 
 ## Diagnostics
 

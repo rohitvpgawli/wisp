@@ -14,6 +14,8 @@ struct SavedState: Codable {
     var dictionary: [Replacement] = []
     var snippets: [Replacement] = []
     var history: [Entry] = []
+    /// Daily totals behind Analytics. Counts only, kept even when history is off or cleared. Nil in files saved before Analytics.
+    var usage: [DayUsage]?
 }
 
 @MainActor final class Model: ObservableObject {
@@ -88,6 +90,8 @@ struct SavedState: Codable {
     private var lastInserted: (text: String, destination: Insertion.Destination)?
     /// Set after each inserted sentence: the next one targets wherever the person is typing when they start it.
     private var needsTarget = false
+    /// When the current sentence's speech began, for measuring speaking time (thinking pauses excluded).
+    private var sentenceStart: Date?
     private let path = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Wisp/state.json")
     var active: Bool { [.preparing, .listening, .finishing].contains(phase) }
     /// Review and copy-only modes handle one dictation at a time; otherwise a pause inserts the sentence and listening continues.
@@ -101,6 +105,13 @@ struct SavedState: Codable {
 
     init() {
         if let data = try? Data(contentsOf: path), let stored = try? JSONDecoder().decode(SavedState.self, from: data) { saved = stored }
+        if saved.usage == nil {
+            // First run with Analytics: count what history already holds (no timing, so pace starts fresh).
+            var usage: [DayUsage] = []
+            for entry in saved.history { Usage.add(words: Usage.wordCount(entry.text), speakingSeconds: nil, newDictation: true, on: entry.date, to: &usage) }
+            saved.usage = usage
+            if !saved.history.isEmpty { persist() }
+        }
         message = idleMessage
         speech.onLevel = { [weak self] level in self?.heard(level: level) }
         speech.onText = { [weak self] final, tail in
@@ -110,6 +121,7 @@ struct SavedState: Codable {
             let tail = text.isEmpty ? "" : tail
             if text != transcript { lastEvidence = Date() }
             // Each new sentence goes wherever the person is typing when they start saying it.
+            if !text.isEmpty && sentenceStart == nil { sentenceStart = Date() }
             if needsTarget, !text.isEmpty {
                 needsTarget = false
                 destination = Insertion.capture()
@@ -120,7 +132,7 @@ struct SavedState: Codable {
         speech.onVoiceActivity = { [weak self] speaking in
             guard let self else { return }
             detectorReporting = true
-            if speaking { lastEvidence = Date() }
+            if speaking { lastEvidence = Date(); if sentenceStart == nil && self.phase == .listening { sentenceStart = Date() } }
         }
         speech.onReady = { [weak self] in self?.recognizerReadyAt = Date() }
         speech.onStatus = { [weak self] in self?.message = $0 }
@@ -230,6 +242,7 @@ struct SavedState: Codable {
     /// A pause in a hands-free session: insert the sentence and keep listening for the next one.
     private func commitSentence(_ session: UUID) async {
         committing = true; pauseProgress = 0
+        let spoken = spokenSeconds()
         defer {
             committing = false
             if finishRequested && token == session { finishRequested = false; finish() }
@@ -241,14 +254,26 @@ struct SavedState: Codable {
             lastEvidence = Date()
             let text = process(raw)
             // Even with no words, a late period may still belong to the previous sentence.
-            try await insertSentence(text.isEmpty ? Segmenting.tidy(raw) : text, session: session)
+            try await insertSentence(text.isEmpty ? Segmenting.tidy(raw) : text, session: session, spoken: spoken)
         } catch {
             guard token == session, !(error is CancellationError) else { return }
             recover(error.localizedDescription)
         }
     }
     /// Types one sentence, joined naturally to the previous one when it lands in the same field.
-    private func insertSentence(_ text: String, session: UUID) async throws {
+    /// Speaking time of the sentence just finished, from its first sign of speech to its last; then starts the next.
+    private func spokenSeconds() -> Double? {
+        defer { sentenceStart = nil }
+        return sentenceStart.map { max(0, lastEvidence.timeIntervalSince($0)) }
+    }
+    /// Adds to the Analytics totals. Only counts are stored.
+    private func tally(_ text: String, spoken: Double?, newDictation: Bool) {
+        var usage = saved.usage ?? []
+        Usage.add(words: Usage.wordCount(text), speakingSeconds: spoken, newDictation: newDictation, on: Date(), to: &usage)
+        saved.usage = usage
+        persist()
+    }
+    private func insertSentence(_ text: String, session: UUID, spoken: Double? = nil) async throws {
         // Started while Wisp itself was active: type into whatever app is focused now, if any.
         if destination == nil {
             destination = Insertion.capture()
@@ -272,6 +297,7 @@ struct SavedState: Codable {
         }
         lastInserted = (piece, target)
         sentencesInserted += 1
+        tally(piece, spoken: spoken, newDictation: sentencesInserted == 1)
         needsTarget = true
         record(piece, app: target.name)
         justInserted = true
@@ -307,6 +333,7 @@ struct SavedState: Codable {
         if committing { finishRequested = true; return }
         endpointer?.cancel(); watchdog?.cancel()
         phase = .finishing; audioLevel = 0; pauseProgress = 0; held = false
+        let spoken = spokenSeconds()
         if sound { NSSound(named: "Pop")?.play() }
         let session = token
         watchdog = Task {
@@ -324,7 +351,7 @@ struct SavedState: Codable {
                 let text = process(raw)
                 transcript = text; volatileTail = ""
                 if continuous {
-                    if !text.isEmpty { try await insertSentence(text, session: session) }
+                    if !text.isEmpty { try await insertSentence(text, session: session, spoken: spoken) }
                     guard sentencesInserted > 0 else { cancel(); return }
                     phase = .delivered; message = ""
                     Task {
@@ -335,6 +362,7 @@ struct SavedState: Codable {
                 }
                 guard !text.isEmpty else { cancel(); return }
                 record(text, app: destination?.name ?? "Copy")
+                tally(text, spoken: spoken, newDictation: true)
                 if copyOnly { Insertion.copy(transcript); phase = .review; message = "Copied. Paste wherever you need it." }
                 else if reviewFirst { phase = .review; message = "Review, then insert into \(targetName)." }
                 else { await deliver() }
@@ -398,7 +426,7 @@ struct SavedState: Codable {
         token = UUID(); startTask?.cancel(); watchdog?.cancel(); endpointer?.cancel(); speech.cancel()
         isPreview = false; expanded = false; audioLevel = 0; startedAt = nil; copied = false; pauseProgress = 0
         transcript = ""; volatileTail = ""; recognizerReadyAt = nil; detectorReporting = false; noiseGate = NoiseGate()
-        committing = false; finishRequested = false; sessionEntry = nil; lastInserted = nil; sentencesInserted = 0; justInserted = false; needsTarget = false
+        committing = false; finishRequested = false; sessionEntry = nil; lastInserted = nil; sentencesInserted = 0; justInserted = false; needsTarget = false; sentenceStart = nil
     }
     /// Ends whatever is happening and rests in the idle pill (or hides completely after a preview).
     func cancel() {
@@ -430,7 +458,14 @@ struct SavedState: Codable {
         held = false; holdStart = nil; pauseProgress = 0; volatileTail = ""; committing = false; finishRequested = false; justInserted = false
         phase = .recovery; message = error; showHUD?()
     }
+    #if DEBUG
+    /// Set by visual snapshot runs, which load synthetic data that must never reach state.json.
+    var persistenceDisabled = false
+    #endif
     func persist() {
+        #if DEBUG
+        if persistenceDisabled { return }
+        #endif
         do {
             try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(saved).write(to: path, options: .atomic)

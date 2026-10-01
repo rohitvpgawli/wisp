@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import Combine
+import WispCore
 
 typealias ViewState<Value> = SwiftUI.State<Value>
 
@@ -105,6 +106,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         }
         #if DEBUG
         if let directory = UserDefaults.standard.string(forKey: "WispSnapshot") { snapshot(to: directory); return }
+        if let directory = UserDefaults.standard.string(forKey: "WispSnapshotAnalytics") { snapshotAnalytics(to: directory); return }
         #endif
         if !UserDefaults.standard.bool(forKey: "hasOpenedWisp") {
             openWindow(); UserDefaults.standard.set(true, forKey: "hasOpenedWisp")
@@ -191,6 +193,33 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         if hud.frame != frame { hud.setFrame(frame, display: true) }
     }
     #if DEBUG
+    /// Renders the Analytics tab with five weeks of synthetic usage (light and dark), then quits. Never persisted.
+    private func snapshotAnalytics(to directory: String) {
+        model.persistenceDisabled = true
+        var usage: [DayUsage] = []
+        let calendar = Calendar.current
+        for offset in 0..<36 where offset % 6 != 3 {
+            let date = calendar.date(byAdding: .day, value: -offset, to: Date())!
+            let words = 180 + (offset * 97 % 640) + (35 - offset) * 14
+            Usage.add(words: words, speakingSeconds: Double(words) / 145 * 60, newDictation: true, on: date, to: &usage)
+            if offset % 2 == 0 { Usage.add(words: words / 3, speakingSeconds: Double(words / 3) / 150 * 60, newDictation: true, on: date, to: &usage) }
+        }
+        model.saved.usage = usage
+        // Off-screen, at the width the Settings page gives it.
+        let canvas = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 760, height: 440), styleMask: [.borderless], backing: .buffered, defer: false)
+        canvas.contentView = NSHostingView(rootView: AnalyticsView(model: model).padding(32).frame(width: 760, height: 440, alignment: .top).background(Color(nsColor: .windowBackgroundColor)))
+        canvas.orderFrontRegardless()
+        Task { @MainActor in
+            for (name, appearance) in [("analytics-light", NSAppearance.Name.aqua), ("analytics-dark", .darkAqua)] {
+                canvas.appearance = NSAppearance(named: appearance)
+                try? await Task.sleep(for: .seconds(1.2))
+                guard let view = canvas.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory).appendingPathComponent("\(name).png"))
+            }
+            NSApp.terminate(nil)
+        }
+    }
     /// Renders each notch state to PNG for visual review, then quits.
     private func snapshot(to directory: String) {
         renderingOffscreen = true

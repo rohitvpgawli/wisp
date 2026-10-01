@@ -4,7 +4,7 @@ import AVFoundation
 import ServiceManagement
 import WispCore
 
-private enum WispStyle {
+enum WispStyle {
     static let accent = Color(red: 0.55, green: 0.46, blue: 0.87)
     static let line = Color.primary.opacity(0.07)
     static let surface = Color(nsColor: .controlBackgroundColor)
@@ -23,7 +23,7 @@ struct MainView: View {
     @AppStorage(DiagnosticsRecorder.defaultsKey) private var saveDiagnostics = false
     @ViewState private var launchAtLogin = SMAppService.mainApp.status == .enabled
     private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
-    private let tabs = [("Home", "square.grid.2x2"), ("History", "clock.arrow.circlepath"), ("Dictionary", "character.book.closed"), ("Snippets", "text.quote"), ("Settings", "slider.horizontal.3")]
+    private let tabs = [("Home", "square.grid.2x2"), ("Analytics", "chart.bar.xaxis"), ("History", "clock.arrow.circlepath"), ("Dictionary", "character.book.closed"), ("Snippets", "text.quote"), ("Settings", "slider.horizontal.3")]
     var body: some View {
         HStack(spacing: 0) {
             sidebar
@@ -38,6 +38,7 @@ struct MainView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 26) {
                         switch selection {
+                        case "Analytics": AnalyticsView(model: model)
                         case "History": history
                         case "Dictionary": LibraryView(model: model, snippets: false)
                         case "Snippets": LibraryView(model: model, snippets: true)

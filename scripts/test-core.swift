@@ -68,5 +68,27 @@ check("Late period returns to its sentence", Segmenting.piece(after: "How are yo
 check("Only junk inserts nothing", Segmenting.piece(after: "Done.", next: ",…", sameField: true), "")
 check("First sentence leading junk", Segmenting.piece(after: nil, next: ", Hello", sameField: true), "Hello")
 check("Different field, no join", Segmenting.piece(after: "Hi", next: ". Next", sameField: false), "Next")
+// Usage analytics
+var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(identifier: "UTC")!
+let today = calendar.date(from: DateComponents(year: 2026, month: 9, day: 30, hour: 12))!
+func daysAgo(_ n: Int) -> Date { calendar.date(byAdding: .day, value: -n, to: today)! }
+var usage: [DayUsage] = []
+Usage.add(words: 150, speakingSeconds: 60, newDictation: true, on: today, to: &usage, calendar: calendar)
+Usage.add(words: 50, speakingSeconds: 20, newDictation: false, on: today, to: &usage, calendar: calendar)
+Usage.add(words: 100, speakingSeconds: nil, newDictation: true, on: daysAgo(1), to: &usage, calendar: calendar)
+Usage.add(words: 80, speakingSeconds: 30, newDictation: true, on: daysAgo(10), to: &usage, calendar: calendar)
+check("Word count ignores punctuation", String(Usage.wordCount("Hello, world — it's 3 pm ...")), "5")
+check("Sentences of one session share a day", String(usage.count), "3")
+let week = Usage.summary(usage, lastDays: 7, today: today, calendar: calendar)
+check("Week totals", "\(week.words) words, \(week.dictations) dictations", "300 words, 2 dictations")
+// 300 words typed at 40 wpm = 450 s; spoken: 80 s measured + 100 untimed words at 150 wpm (40 s) = 120 s
+check("Time saved", String(Int(week.secondsSaved)), "330")
+check("Pace uses timed speech only", String(format: "%.0f", week.speakingPace ?? 0), "150")
+check("All-time includes older days", String(Usage.summary(usage, lastDays: nil, today: today, calendar: calendar).words), "380")
+check("Daily series is oldest first with gaps", Usage.dailyWords(usage, count: 3, today: today, calendar: calendar).map { String($0.words) }.joined(separator: ","), "0,100,200")
+check("Streak counts back from today", String(Usage.streak(usage, today: today, calendar: calendar)), "2")
+check("Streak survives an unused morning", String(Usage.streak(usage, today: calendar.date(byAdding: .day, value: 1, to: today)!, calendar: calendar)), "2")
+check("Days tracked", String(Usage.daysTracked(usage, today: today, calendar: calendar)), "11")
+check("Pace waits for enough speech", String(Usage.Summary(words: 5, dictations: 1, speakingSeconds: 3, timedWords: 5).speakingPace == nil), "true")
 if failures > 0 { exit(1) }
 print("All core checks passed.")

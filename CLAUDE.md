@@ -21,6 +21,7 @@ log stream --predicate 'subsystem == "studio.wisp.mac"'                        #
 - Debug builds only (`.build/out/Products/Debug/Wisp`):
   - `-WispSnapshot <dir>` renders every notch state, plus a frame sequence of the line-glide animation, to PNGs off-screen, then quits. Use this to check UI changes visually; `screencapture` lacks permission here.
   - `-WispPreview listening` shows a notch state without the microphone.
+  - `-WispSnapshotAnalytics <dir>` renders the Analytics tab with synthetic usage, in light and dark mode, off-screen. `Model.persistenceDisabled` keeps that fake data out of `state.json`.
 
 ## Signing and permissions (read before debugging "it doesn't insert")
 
@@ -41,6 +42,7 @@ Two targets: **`WispCore`**, pure Foundation logic that is fully testable, and *
   5. Dictionary replacements (whole-word).
   6. Opt-in spoken punctuation commands, with `literally` escapes.
 - `Endpointing.decide` is the hands-free auto-stop rule. It is the single source of truth for when a pause ends a sentence and when a silent session is dismissed. `NoiseGate` is a level-based fallback used only when Apple's speech detector isn't reporting.
+- `Usage` holds Analytics math over per-day `DayUsage` counts: time saved compares typing at 40 wpm with measured speaking time; untimed (backfilled) words assume 150 wpm.
 - `Segmenting.piece` / `Joining.separator` control how consecutive sentences join in the same field: spacing, and a late period re-attached to the previous sentence.
 
 ### App
@@ -58,8 +60,9 @@ Two targets: **`WispCore`**, pure Foundation logic that is fully testable, and *
 - **`NotchView`**: `HUDView`'s static layout functions (`bodyHeight`, `layoutWidth`, `maxBodyHeight`, `textHeight`, `isCompact`) are shared by the view **and** the window/hit-testing math in `AppDelegate`. Change layout through them so both stay in sync.
   - The idle pill is "compact": the camera gap plus two wings sized to the shortcut text.
   - `GlidingText` drives the live-text line slide frame by frame with a critically damped spring curve, because SwiftUI's implicit animation cross-faded the text.
+- **`AnalyticsView`** (`Analytics.swift`) is its own sidebar tab and reads `saved.usage`. `Model.tally` updates it after every inserted sentence, using per-sentence speaking time (`sentenceStart` → last evidence), so thinking pauses are excluded. Usage is kept separately from history, so clearing or disabling history doesn't reset it; on first run it is backfilled from history.
 - **`Diagnostics`** is an opt-in recorder (Settings → *Save recordings for troubleshooting*). Per session it writes `audio.caf`, in the analyzer's input format, and `events.jsonl` (raw recognizer results, VAD, commits, inserts) to `~/Library/Application Support/Wisp/Diagnostics/<timestamp>/`. It keeps the last 20 sessions. Use it to replay dictation-accuracy problems.
 
 ### Persistence
-- `~/Library/Application Support/Wisp/state.json`: history (≤100), dictionary, snippets.
+- `~/Library/Application Support/Wisp/state.json`: history (≤100), dictionary, snippets, and `usage` (daily counts for Analytics).
 - Preferences live in `UserDefaults`, domain `studio.wisp.mac`. The shortcut is stored as JSON under the key `shortcut`.
