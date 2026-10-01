@@ -19,6 +19,16 @@ public enum CleanupCheck {
         let cues: Set<String> = ["no"]
         let droppedMeaning = Set(said).intersection(protected).subtracting(cues).subtracting(kept)
         guard droppedMeaning.isEmpty else { return false }
+        // Dropping the correction words ("no", "scratch that") without dropping what was corrected away
+        // leaves both versions and loses the signal of which one was meant; the original reads better.
+        var remaining = kept.reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
+        let removed = said.filter { word in
+            if let count = remaining[word], count > 0 { remaining[word] = count - 1; return false }
+            return true
+        }
+        let cueWords: Set<String> = ["no", "nope", "wait", "sorry", "scratch", "sketch", "mean", "rather", "correction"]
+        let connective: Set<String> = cueWords.union(["actually", "that", "make", "it", "i", "and", "so", "oh", "um", "uh", "umm", "uhh", "er", "hmm"])
+        if removed.contains(where: cueWords.contains), removed.allSatisfy(connective.contains) { return false }
         // Self-corrections and fillers remove words, but never most of a sentence.
         guard Double(kept.count) >= Double(said.count) * 0.4 else { return false }
         guard kept.count <= said.count + 2 else { return false }

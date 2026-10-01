@@ -54,10 +54,11 @@ Compiles the `WispCore` sources with `scripts/test-core.swift` and runs its beha
 - Auto-stop on pause using Apple's voice-activity detector and transcript progress, with a ring that fills as the pause approaches; adjustable from 1 to 4 seconds.
 - Paste-based insertion that works in native, Chrome and Electron apps; refuses password fields and won't type if you switched apps mid-sentence. Your clipboard is restored afterwards.
 - Configurable global shortcut, with combinations that would break other apps (⌘S, Spotlight) refused.
-- **Languages**: dictate in up to two of the 25 languages Apple transcribes on device; Wisp picks the right one for each sentence. Includes a mixed Indian-languages-plus-English option.
-- **Smart cleanup**: fillers and stutters are removed (crossed out live in the notch, so you see it happen), and self-corrections ("Thursday, no, Friday, scratch that, make it Saturday") are resolved by Apple's on-device AI, which never rewrites or answers. After each sentence the notch shows what changed: removed words crossed out, replacements (formatted numbers, corrected names) in purple. If a sentence comes back at very low confidence, the notch suggests adding your language.
+- **Evals**: read the scripts in `evals/scripts.json` with recordings on, then `scripts/eval.py` scores what Apple heard and what Wisp typed.
+- **Cleanup**: fillers and stutters are removed and numbers formatted by simple, instant rules that never change your meaning. After each sentence the notch shows what changed: removed words crossed out, replacements (formatted numbers, corrected names) in purple. An experimental switch uses Apple's on-device AI to resolve self-corrections ("Friday, no wait, Thursday").
 - **"Scratch that"** removes the sentence Wisp just typed, only after confirming the text is exactly what it inserted.
-- **Vocabulary that learns**: near-miss spellings snap to your dictionary terms ("Kubernetis" → "Kubernetes"), and names you correct by hand show up as suggestions to add.
+- **Speaks tech out of the box**: about 270 built-in names and acronyms (GitHub, Kubernetes, Next.js, OAuth, CI/CD…) are spelled right, "get status" becomes "git status", and everyday words like slack or react are left alone.
+- **Your own words**: add names and terms in the Dictionary; near-miss spellings snap to them ("Kubernetis" → "Kubernetes").
 - Whole-phrase snippets and opt-in spoken punctuation.
 - **Analytics**: time saved versus typing, words dictated, things fixed for you, measured speaking pace, words per day, and a 28-day activity grid with your streak. Speaking time is measured per sentence, so thinking pauses don't count.
 - Local history (last 100 sessions), microphone picker, sound cues, launch at login.

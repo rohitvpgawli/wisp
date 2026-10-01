@@ -196,10 +196,9 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         if hud.frame != frame { hud.setFrame(frame, display: true) }
     }
     #if DEBUG
-    /// Renders the Dictionary and Settings tabs off-screen with sample suggestions and two languages. Never persisted.
+    /// Renders the Dictionary and Settings tabs off-screen with two languages. Never persisted.
     private func snapshotPages(to directory: String) {
         model.persistenceDisabled = true
-        model.saved.suggestions = [Replacement(spoken: "Pria", written: "Priya"), Replacement(spoken: "cubernetes", written: "Kubernetes")]
         model.languages = ["en-US", "hi-IN"]
         let canvas = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 680), styleMask: [.borderless], backing: .buffered, defer: false)
         canvas.contentView = NSHostingView(rootView: MainView(model: model))
@@ -219,10 +218,13 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     private func cleanupEval() {
         let cleaner = SmartCleanup()
         let samples = [
-            // Your 03:28 recording, exactly as recognized
-            "Hey, how's it going? I wanted to set up a meeting for Saturday. No, oh, let's make it Friday. And I'm trying to figure out how we can, no, no, sketch that. Let's focus on doing this the right way. No, that doesn't make sense. How about this? And and no, this way, please.",
-            "I wanted to set up a meeting for Saturday. No, oh, let's make it Friday.",
-            "I'm trying to figure out how we can, no, no, scratch that. Let's focus on doing this the right way.",
+            // Today's recordings, as recognized
+            "Hey, can you set up a meeting for me for this Friday? No scratch that. Make it Saturday.",
+            "Hey, can we test this, um, and set up a meeting for this coming Thursday? No, Friday, make it Friday. Let's do Friday. And how about we move around certain things here and there and see, um, if it actually cancels out certain things.",
+            "Wait, let's commit and um, end with a, um, sample prompt for Lyra.",
+            // Same, with the correction joined to its sentence
+            "Hey, can you set up a meeting for me for this Friday, no scratch that, make it Saturday.",
+            "Hey, can we test this, um, and set up a meeting for this coming Thursday, no, Friday, make it Friday. Let's do Friday. And how about we move around certain things here and there and see, um, if it actually cancels out certain things.",
         ]
         Task { @MainActor in
             print("available:", cleaner.isAvailable)

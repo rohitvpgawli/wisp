@@ -17,10 +17,6 @@ struct SavedState: Codable {
     var history: [Entry] = []
     /// Daily totals behind Analytics. Counts only, kept even when history is off or cleared. Nil in files saved before Analytics.
     var usage: [DayUsage]?
-    /// Names and terms noticed in the person's own edits, waiting for them to add or dismiss.
-    var suggestions: [Replacement]?
-    /// Suggestions the person dismissed (Corrections.Suggestion.key), never offered again.
-    var dismissedSuggestions: [String]?
 }
 
 @MainActor final class Model: ObservableObject {
@@ -77,6 +73,9 @@ struct SavedState: Codable {
     @Published var reviewFirst = UserDefaults.standard.bool(forKey: "review") { didSet { UserDefaults.standard.set(reviewFirst, forKey: "review") } }
     @Published var copyOnly = UserDefaults.standard.bool(forKey: "copyOnly") { didSet { UserDefaults.standard.set(copyOnly, forKey: "copyOnly") } }
     @Published var cleanup = UserDefaults.standard.object(forKey: "cleanup") as? Bool ?? true { didSet { UserDefaults.standard.set(cleanup, forKey: "cleanup") } }
+    /// Experimental: Apple's on-device AI resolves self-corrections ("Friday, no wait, Thursday"). Off by default;
+    /// the small model handles simple corrections but not ones spanning sentences.
+    @Published var aiCorrections = UserDefaults.standard.bool(forKey: "aiCorrections") { didSet { UserDefaults.standard.set(aiCorrections, forKey: "aiCorrections") } }
     @Published var commands = UserDefaults.standard.bool(forKey: "commands") { didSet { UserDefaults.standard.set(commands, forKey: "commands") } }
     @Published var keepHistory = UserDefaults.standard.object(forKey: "history") as? Bool ?? true { didSet { UserDefaults.standard.set(keepHistory, forKey: "history") } }
     @Published var sound = UserDefaults.standard.object(forKey: "sound") as? Bool ?? true { didSet { UserDefaults.standard.set(sound, forKey: "sound") } }
@@ -98,6 +97,8 @@ struct SavedState: Codable {
     private var endpointer: Task<Void, Never>?
     // Endpointing evidence
     private var lastEvidence = Date()
+    /// Last time new words appeared. Between sentences only words count, so keyboard clicks can't keep the mic open.
+    private var lastWords = Date()
     private var recognizerReadyAt: Date?
     private var detectorReporting = false
     private var noiseGate = NoiseGate()
@@ -147,7 +148,7 @@ struct SavedState: Codable {
             // The recognizer sometimes emits bare punctuation between sentences; it isn't speech.
             let text = TextProcessor.hasWords(final + tail) ? final + tail : ""
             let tail = text.isEmpty ? "" : tail
-            if text != transcript { lastEvidence = Date() }
+            if text != transcript { lastEvidence = Date(); lastWords = Date() }
             // Each new sentence goes wherever the person is typing when they start saying it.
             if !text.isEmpty && sentenceStart == nil { sentenceStart = Date() }
             if needsTarget, !text.isEmpty {
@@ -208,7 +209,7 @@ struct SavedState: Codable {
         holdStart = nil; held = false
         guard active else { return }
         if Date().timeIntervalSince(start) >= Self.holdThreshold { finish() }
-        else { lastEvidence = Date() }   // A tap: keep listening hands-free; the pause clock starts now.
+        else { lastEvidence = Date(); lastWords = Date() }   // A tap: keep listening hands-free; the pause clock starts now.
     }
     /// Validates, registers, and saves a new shortcut. Returns an explanation when it can't be used.
     func setShortcut(_ new: Shortcut) -> String? {
@@ -234,7 +235,7 @@ struct SavedState: Codable {
         idleTimer?.cancel(); idleVisible = false
         // A new press always starts fresh, dismissing any result still on screen.
         if phase != .ready || isPreview { reset() }
-        if cleanup { smartCleanup.prewarm() }
+        if cleanup && aiCorrections { smartCleanup.prewarm() }
         destination = Insertion.capture()
         targetName = destination?.name ?? "your app"
         Log.insertion.notice("Dictation target at start: \(self.destination?.name ?? "none (Wisp was active)", privacy: .public)")
@@ -243,9 +244,9 @@ struct SavedState: Codable {
         showHUD?()
         startTask = Task {
             do {
-                try await speech.start(microphoneUID: microphoneUID, locales: languages, vocabulary: saved.dictionary.map(\.written))
+                try await speech.start(microphoneUID: microphoneUID, locales: languages)
                 guard token == session else { return }
-                phase = .listening; startedAt = Date(); lastEvidence = Date()
+                phase = .listening; startedAt = Date(); lastEvidence = Date(); lastWords = Date()
                 if sound { NSSound(named: "Tink")?.play() }
                 watchdog = Task {
                     try? await Task.sleep(for: .seconds(Self.sessionLimit))
@@ -269,7 +270,8 @@ struct SavedState: Codable {
                 guard token == session, phase == .listening else { return }
                 if isPreview || committing { continue }
                 let quiet = sentencesInserted > 0 ? Self.sessionIdleTimeout : Self.noSpeechTimeout
-                switch Endpointing.decide(now: Date(), lastEvidence: lastEvidence, hasText: !transcript.isEmpty, recognizerReadyAt: recognizerReadyAt,
+                // Mid-sentence, sound counts as still talking; between sentences, only new words do.
+                switch Endpointing.decide(now: Date(), lastEvidence: transcript.isEmpty ? lastWords : lastEvidence, hasText: !transcript.isEmpty, recognizerReadyAt: recognizerReadyAt,
                                           held: held, pause: pauseDuration, noSpeechTimeout: quiet) {
                 case .listen(let progress): if pauseProgress != progress { pauseProgress = progress }
                 case .finish:
@@ -301,9 +303,8 @@ struct SavedState: Codable {
             let raw = sentence.text; lastLocale = sentence.locale
             speech.note(["event": "raw", "text": raw, "locale": sentence.locale])
             guard token == session, phase == .listening else { return }
-            lastEvidence = Date()
+            lastEvidence = Date(); lastWords = Date()
             if VoiceCommands.isUndo(raw) { await undoLast(session); return }
-            hintLanguageIfUnsure(sentence, session: session)
             let text = await process(raw, locale: sentence.locale)
             guard token == session, phase == .listening else { return }
             // Even with no words, a late period may still belong to the previous sentence.
@@ -349,7 +350,6 @@ struct SavedState: Codable {
             throw error
         }
         lastInserted = (piece, target)
-        learn(from: piece, in: target)
         sentencesInserted += 1
         let marks = Receipt.marks(said: Segmenting.tidy(said), inserted: piece.trimmingCharacters(in: .whitespaces))
         tally(piece, spoken: spoken, newDictation: sentencesInserted == 1, fixes: Receipt.fixCount(marks))
@@ -367,47 +367,24 @@ struct SavedState: Codable {
     private func process(_ raw: String, locale: String) async -> String {
         guard TextProcessor.hasWords(raw) else { return "" }
         if let snippet = TextProcessor.snippet(for: raw, in: saved.snippets) { return snippet }
-        var text = Segmenting.tidy(raw)
-        if cleanup, let cleaned = await smartCleanup.clean(text, locale: locale) {
+        // "…Monday, scratch that." takes the sentence back before anything else runs.
+        var text = VoiceCommands.applyScratch(Segmenting.tidy(raw))
+        guard TextProcessor.hasWords(text) else { return "" }
+        if cleanup && aiCorrections, let cleaned = await smartCleanup.clean(text, locale: locale) {
             speech.note(["event": "cleanup", "before": text, "after": cleaned])
             text = cleaned
         }
         // The rules still run after the AI: they only format times and amounts it left in words.
         let processed = TextProcessor.process(text, commands: commands, cleanup: cleanup, dictionary: saved.dictionary, snippets: [])
-        // Near-miss spellings of your own names and terms; real words are never touched.
-        return Vocabulary.correct(processed, terms: saved.dictionary.map(\.written), isWord: Self.isDictionaryWord)
+        // Built-in tech names and acronyms, then near-miss spellings of your terms and the built-in ones.
+        let tech = TechVocabulary.apply(processed)
+        return Vocabulary.correct(tech, terms: saved.dictionary.map(\.written) + TechVocabulary.terms, isWord: Self.isDictionaryWord)
     }
     /// Whether macOS's spell checker knows the word, so near-miss correction leaves it alone.
     private static func isDictionaryWord(_ word: String) -> Bool {
         NSSpellChecker.shared.checkSpelling(of: word, startingAt: 0).location == NSNotFound
     }
     /// Saves to history. Every sentence of a session accumulates in one entry, persisted as it goes.
-    /// A while after typing, re-reads that one field and offers any name or term the person corrected by hand.
-    /// Nothing is learned until they add it in the Dictionary tab.
-    private func learn(from piece: String, in destination: Insertion.Destination) {
-        Task {
-            try? await Task.sleep(for: .seconds(20))
-            guard let field = Insertion.text(of: destination) else { return }
-            let known = Set(saved.dictionary.map { $0.written.lowercased() } + (saved.suggestions ?? []).map { $0.written.lowercased() })
-            let dismissed = Set(saved.dismissedSuggestions ?? [])
-            let fresh = Corrections.suggest(inserted: piece, field: field)
-                .filter { !known.contains($0.meant.lowercased()) && !dismissed.contains($0.key) }
-            guard !fresh.isEmpty else { return }
-            Log.app.info("Noticed \(fresh.count, privacy: .public) corrected term(s) to suggest")
-            saved.suggestions = (saved.suggestions ?? []) + fresh.map { Replacement(spoken: $0.heard, written: $0.meant) }
-            persist()
-        }
-    }
-    func acceptSuggestion(_ item: Replacement) {
-        saved.suggestions?.removeAll { $0.id == item.id }
-        saved.dictionary.append(Replacement(spoken: item.spoken, written: item.written))
-        persist()
-    }
-    func dismissSuggestion(_ item: Replacement) {
-        saved.suggestions?.removeAll { $0.id == item.id }
-        saved.dismissedSuggestions = (saved.dismissedSuggestions ?? []) + [Corrections.Suggestion(heard: item.spoken, meant: item.written).key]
-        persist()
-    }
     /// "Scratch that": removes the sentence Wisp just inserted, only if the field still ends with exactly that text.
     private func undoLast(_ session: UUID) async {
         guard let last = lastInserted else { show("Nothing to remove yet.", session: session); return }
@@ -438,6 +415,7 @@ struct SavedState: Codable {
         }
     }
     /// A sentence the recognizer barely understood usually means another language. Suggest adding it, once.
+    /// Unused while languages are parked (see MainView's Settings).
     private func hintLanguageIfUnsure(_ sentence: Sentence, session: UUID) {
         guard !languageHintShown, languages.count < 2, let confidence = sentence.confidence, confidence < Self.lowConfidence,
               Usage.wordCount(sentence.text) >= 3 else { return }
@@ -509,7 +487,6 @@ struct SavedState: Codable {
                 let raw = sentence.text; lastLocale = sentence.locale
                 guard token == session, phase == .finishing else { return }
                 watchdog?.cancel()
-                hintLanguageIfUnsure(sentence, session: session)
                 if continuous && VoiceCommands.isUndo(raw) {
                     await undoLast(session)
                     guard token == session else { return }

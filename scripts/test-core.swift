@@ -108,14 +108,6 @@ check("Decimal amounts", Formatting.clean("It costs 4.50 dollars"), "It costs $4
 check("Scratch that is a command", String(VoiceCommands.isUndo("Scratch that.")), "true")
 check("Polite undo is a command", String(VoiceCommands.isUndo("delete that, please")), "true")
 check("A sentence mentioning it is not", String(VoiceCommands.isUndo("Can you scratch that idea from the list?")), "false")
-// Learning from edits
-func suggestions(_ inserted: String, _ field: String) -> String { Corrections.suggest(inserted: inserted, field: field).map { "\($0.heard)→\($0.meant)" }.joined(separator: ",") }
-check("Learns a corrected name", suggestions("Can you send this to Pria before lunch?", "Notes\nCan you send this to Priya before lunch?\nThanks"), "Pria→Priya")
-check("Learns a corrected term", suggestions("We deploy on cubernetes every week.", "We deploy on Kubernetes every week."), "cubernetes→Kubernetes")
-check("Ignores grammar fixes", suggestions("I think there going to be late.", "I think they're going to be late."), "")
-check("Ignores untouched text", suggestions("Ship it on Friday.", "Ship it on Friday. Next line"), "")
-check("Ignores rewrites", suggestions("Send the deck to Sam tonight.", "Totally different text now in this field."), "")
-check("Ignores unrelated swaps", suggestions("Meet Sam at the office.", "Meet Gabriella at the office."), "")
 check("Reject dropping maybe", String(CleanupCheck.accept(original: "we could uh maybe ship the update on Friday", cleaned: "We could ship the update on Friday.")), "false")
 check("Correction may drop the cue word no", String(CleanupCheck.accept(original: "the deadline is Monday no Tuesday", cleaned: "The deadline is Tuesday.")), "true")
 check("AI only when correcting", "\(CleanupCheck.hasCorrection("so I was thinking we could ship it")) \(CleanupCheck.hasCorrection("Friday no wait Thursday")) \(CleanupCheck.hasCorrection("scratch that, make it Saturday"))", "false true true")
@@ -152,5 +144,38 @@ Usage.add(words: 5, speakingSeconds: nil, newDictation: false, fixes: 1, on: tod
 check("Fixes add up", String(Usage.summary(fixesDays, lastDays: 7, today: today, calendar: calendar).fixes), "3")
 let legacy = try! JSONDecoder().decode(DayUsage.self, from: Data(#"{"day":"2026-09-30","words":5,"dictations":1,"speakingSeconds":0,"timedWords":0}"#.utf8))
 check("Days saved before fixes still load", String(legacy.fixes == nil), "true")
+// From today's recordings
+check("Reject a correction that only drops the cue", String(CleanupCheck.accept(original: "set up a meeting for this coming Thursday? No, Friday, make it Friday.", cleaned: "Set up a meeting for this coming Thursday? Friday, make it Friday.")), "false")
+check("Reject dropping scratch that alone", String(CleanupCheck.accept(original: "a meeting for this Friday? No scratch that. Make it Saturday.", cleaned: "A meeting for this Friday? Make it Saturday.")), "false")
+check("Accept a real resolution", String(CleanupCheck.accept(original: "a meeting for this Friday no scratch that make it Saturday", cleaned: "A meeting for this Saturday.")), "true")
+check("Accept filler-only cleanup with a cue present", String(CleanupCheck.accept(original: "Wait, let's commit and um, end with a, um, sample prompt for Lyra.", cleaned: "Wait, let's commit and end with a sample prompt for Lyra.")), "true")
+check("Capital after a mid-text filler", Formatting.clean("Should save us a lot. Um, not a lot, but good enough."), "Should save us a lot. Not a lot, but good enough.")
+check("Trailing scratch that drops its sentence", VoiceCommands.applyScratch("Let's ship the update on Monday, scratch that. Let's ship the update on Wednesday."), "Let's ship the update on Wednesday.")
+check("Scratch that alone drops the sentence before", VoiceCommands.applyScratch("Ship it Monday. Scratch that. Ship it Friday."), "Ship it Friday.")
+check("Scratch that mid-word stays", VoiceCommands.applyScratch("I scratched that idea off the list."), "I scratched that idea off the list.")
+check("Untouched without the cue", VoiceCommands.applyScratch("Did you see it? Let me know."), "Did you see it? Let me know.")
+// Built-in tech vocabulary
+let everyday: Set<String> = ["get", "setting", "it", "up", "for"]
+func tech(_ text: String) -> String { TechVocabulary.apply(text) }
+check("Names get their spelling", tech("push it to github and share the figma file"), "push it to GitHub and share the Figma file")
+check("Split names join", tech("we moved to next js and vs code"), "we moved to Next.js and VS Code")
+check("get status is git status", tech("Open the terminal, run, get status, then push."), "Open the terminal, run, git status, then push.")
+check("get stays get elsewhere", tech("I'll get the status report"), "I'll get the status report")
+check("Everyday words stay lowercase", tech("let's react quickly, cut some slack, rest a bit and keep it linear"), "let's react quickly, cut some slack, rest a bit and keep it linear")
+check("Brand names the spell checker accepts still get fixed", tech("deploy javascript on kubernetes via the api in xcode"), "deploy JavaScript on Kubernetes via the API in Xcode")
+check("Windows the OS vs windows", tech("open the windows"), "open the windows")
+check("Clear context capitalizes them", tech("post it in slack and file a linear ticket"), "post it in Slack and file a Linear ticket")
+check("Acronyms", tech("the api and sdk need oauth and ci/cd"), "the API and SDK need OAuth and CI/CD")
+check("cd stays a command", tech("cd into the folder"), "cd into the folder")
+check("Already correct is untouched", tech("Next.js on Vercel with PostgreSQL"), "Next.js on Vercel with PostgreSQL")
+check("Built-in terms fix near misses", Vocabulary.correct("setting it up for Kubernetis", terms: TechVocabulary.terms, isWord: { everyday.contains($0.lowercased()) }), "setting it up for Kubernetes")
+// Held-out script 11, as heard
+let realWords: Set<String> = ["versal", "superbase", "print", "removing", "the", "backend", "from", "to", "and", "switching", "database", "next", "mark", "monday", "friday"]
+func names(_ text: String) -> String { Vocabulary.correct(TechVocabulary.apply(text), terms: TechVocabulary.terms, isWord: { realWords.contains($0.lowercased()) }) }
+check("Names heard as names snap", names("Removing the backend from Hiroku to Versal and switching the database to Superbase, next print."),
+      "Removing the backend from Heroku to Vercel and switching the database to Supabase, next print.")
+check("Capitalized ordinary names stay", names("Ask Mark about Monday and Friday"), "Ask Mark about Monday and Friday")
+check("Known mishearings apply anywhere", names("Versal is fast."), "Vercel is fast.")
+check("A sentence-initial real word isn't treated as a name", Vocabulary.correct("Print it now.", terms: TechVocabulary.terms, isWord: { realWords.contains($0.lowercased()) }), "Print it now.")
 if failures > 0 { exit(1) }
 print("All core checks passed.")

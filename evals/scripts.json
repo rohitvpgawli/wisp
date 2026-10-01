@@ -1,0 +1,107 @@
+[
+ {
+  "id": 1,
+  "title": "Warm-up",
+  "kind": "independent",
+  "say": "Hey, just checking in on the project. Can you send me the latest update when you get a chance?",
+  "expect": "Hey, just checking in on the project. Can you send me the latest update when you get a chance?"
+ },
+ {
+  "id": 2,
+  "title": "Questions and punctuation",
+  "kind": "independent",
+  "say": "Did you see my last message? Are we still on for tomorrow, or should we move it? Let me know!",
+  "expect": "Did you see my last message? Are we still on for tomorrow, or should we move it? Let me know!"
+ },
+ {
+  "id": 3,
+  "title": "Numbers, money and time",
+  "kind": "independent",
+  "say": "The budget is three hundred dollars, and the call starts at ten thirty AM on the fifth floor.",
+  "expect": "The budget is $300, and the call starts at 10:30 AM on the fifth floor."
+ },
+ {
+  "id": 4,
+  "title": "Names and terms (add Priya and Kubernetes to the Dictionary first)",
+  "kind": "independent",
+  "say": "Priya wants to move the Kubernetes cluster to the new region before Rohan reviews the Figma file.",
+  "expect": "Priya wants to move the Kubernetes cluster to the new region before Rohan reviews the Figma file."
+ },
+ {
+  "id": 5,
+  "title": "Fillers and stutters (say them on purpose)",
+  "kind": "independent",
+  "say": "Um, so I think, uh, the the onboarding flow needs a, um, clearer first screen.",
+  "expect": "So I think the onboarding flow needs a clearer first screen."
+ },
+ {
+  "id": 6,
+  "title": "Scratch that (pause before saying it, alone)",
+  "kind": "continuous",
+  "say": "Let's ship the update on Monday. [pause] Scratch that. [pause] Let's ship the update on Wednesday.",
+  "expect": "Let's ship the update on Wednesday."
+ },
+ {
+  "id": 7,
+  "title": "Thinking out loud (natural pauses)",
+  "kind": "continuous",
+  "say": "I've been thinking about the pricing page. [pause] The headline is too long and the plans are hard to compare. [pause] Maybe we lead with the free tier and put the comparison table right below it.",
+  "expect": "I've been thinking about the pricing page. The headline is too long and the plans are hard to compare. Maybe we lead with the free tier and put the comparison table right below it."
+ },
+ {
+  "id": 8,
+  "title": "Long message, one breath",
+  "kind": "independent",
+  "say": "Quick summary of today: we fixed the login bug, shipped the new settings screen, and started on analytics, which should be ready for review by Thursday afternoon if nothing else comes up.",
+  "expect": "Quick summary of today: we fixed the login bug, shipped the new settings screen, and started on analytics, which should be ready for review by Thursday afternoon if nothing else comes up."
+ },
+ {
+  "id": 9,
+  "title": "Technical dictation",
+  "kind": "independent",
+  "say": "Open the terminal, run git status, then push the main branch and check that the build passes on GitHub.",
+  "expect": "Open the terminal, run git status, then push the main branch and check that the build passes on GitHub."
+ },
+ {
+  "id": 10,
+  "title": "Fast and casual",
+  "kind": "continuous",
+  "say": "Yeah sounds good, I'll grab coffee on the way. [pause] Want anything? [pause] Oh and remind me to call mom tonight.",
+  "expect": "Yeah, sounds good, I'll grab coffee on the way. Want anything? Oh, and remind me to call mom tonight."
+ },
+ {
+  "id": 11,
+  "title": "Held-out: stack talk",
+  "kind": "independent",
+  "say": "We're moving the backend from Heroku to Vercel and switching the database to Supabase next sprint.",
+  "expect": "We're moving the backend from Heroku to Vercel and switching the database to Supabase next sprint."
+ },
+ {
+  "id": 12,
+  "title": "Held-out: git and terminal",
+  "kind": "independent",
+  "say": "Before you merge, run git pull, fix the conflicts, then open a pull request on GitHub.",
+  "expect": "Before you merge, run git pull, fix the conflicts, then open a pull request on GitHub."
+ },
+ {
+  "id": 13,
+  "title": "Held-out: change of mind",
+  "kind": "independent",
+  "say": "Let's do the demo on Tuesday, scratch that. Let's do it on Thursday after the standup.",
+  "expect": "Let's do it on Thursday after the standup."
+ },
+ {
+  "id": 14,
+  "title": "Held-out: acronyms and numbers",
+  "kind": "independent",
+  "say": "The API costs about two hundred dollars a month and our MRR just crossed fifty thousand.",
+  "expect": "The API costs about $200 a month and our MRR just crossed 50,000."
+ },
+ {
+  "id": 15,
+  "title": "Held-out: everyday words that are also tool names",
+  "kind": "independent",
+  "say": "Cut me some slack today and post the update in Slack when you react to the feedback.",
+  "expect": "Cut me some slack today and post the update in Slack when you react to the feedback."
+ }
+]

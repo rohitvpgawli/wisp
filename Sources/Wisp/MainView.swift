@@ -20,6 +20,7 @@ struct MainView: View {
     @ViewState private var confirmClear = false
     @ViewState private var copiedEntry: UUID?
     @ViewState private var systemNotice = ""
+    static let showsLanguages = false
     @AppStorage(DiagnosticsRecorder.defaultsKey) private var saveDiagnostics = false
     @ViewState private var launchAtLogin = SMAppService.mainApp.status == .enabled
     private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
@@ -70,11 +71,6 @@ struct MainView: View {
                         Text(title).font(.system(size: 13, weight: selection == title ? .medium : .regular)).lineLimit(1).fixedSize()
                         Spacer()
                         if title == "History" && !model.saved.history.isEmpty { Text("\(model.saved.history.count)").font(.system(size: 10)).foregroundStyle(.tertiary) }
-                        if title == "Dictionary", let count = model.saved.suggestions?.count, count > 0 {
-                            Text("\(count)").font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
-                                .padding(.horizontal, 6).frame(height: 16).background(WispStyle.accent, in: Capsule())
-                                .accessibilityLabel("\(count) suggestions")
-                        }
                     }.foregroundStyle(selection == title ? WispStyle.accent : Color.secondary)
                         .padding(.horizontal, 12).frame(height: 38)
                         .background(selection == title ? WispStyle.accent.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 8))
@@ -203,12 +199,15 @@ struct MainView: View {
                         ForEach(Microphone.available()) { mic in Text(mic.name).tag(mic.id) }
                     }.labelsHidden().frame(maxWidth: 190)
                 }.padding(16)
-                Divider()
-                HStack(alignment: .top) {
-                    settingDescription("Languages", model.languages.count > 1 ? "Wisp picks the right one for each sentence." : "Add a second language and Wisp detects which you're speaking.")
-                    Spacer()
-                    LanguagePicker(model: model)
-                }.padding(16)
+                // Languages are parked for now; the engine and `LanguagePicker` stay ready to bring back.
+                if Self.showsLanguages {
+                    Divider()
+                    HStack(alignment: .top) {
+                        settingDescription("Languages", model.languages.count > 1 ? "Wisp picks the right one for each sentence." : "Add a second language and Wisp detects which you're speaking.")
+                        Spacer()
+                        LanguagePicker(model: model)
+                    }.padding(16)
+                }
                 Divider()
                 HStack {
                     settingDescription("Shortcut", "Press to dictate, or hold to talk.")
@@ -230,7 +229,11 @@ struct MainView: View {
                 Divider()
                 settingToggle("Copy only", "Keep text on your clipboard. Paste it yourself.", value: $model.copyOnly)
                 Divider()
-                settingToggle("Smart cleanup", model.smartCleanupAvailable ? "Removes fillers and false starts, keeps your self-corrections, and fixes punctuation with Apple’s on-device AI. Nothing leaves your Mac." : "Removes um and uh and formats times and amounts. Turn on Apple Intelligence for AI cleanup.", value: $model.cleanup)
+                settingToggle("Cleanup", "Removes um, uh and repeated words, and formats numbers and times. Instant, and never changes your meaning.", value: $model.cleanup)
+                if model.cleanup && model.smartCleanupAvailable {
+                    Divider()
+                    settingToggle("Fix self-corrections (experimental)", "Uses Apple’s on-device AI to turn “Friday, no wait, Thursday” into “Thursday”. Works best on short, simple corrections and adds about half a second.", value: $model.aiCorrections)
+                }
                 Divider()
                 settingToggle("Spoken punctuation", "Say “comma” or “new paragraph” to format text.", value: $model.commands)
             }
@@ -310,27 +313,11 @@ struct LibraryView: View {
                 Spacer(minLength: 12)
                 Button { adding.toggle() } label: { Label(snippets ? "Add snippet" : "Add word", systemImage: "plus") }.buttonStyle(SoftButtonStyle(prominent: true))
             }
-            if !snippets, let suggestions = model.saved.suggestions, !suggestions.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    sectionLabel("FROM YOUR EDITS")
-                    VStack(spacing: 0) {
-                        ForEach(suggestions) { item in
-                            HStack(spacing: 10) {
-                                Text(item.spoken).font(.system(size: 12)).foregroundStyle(.secondary).strikethrough(color: .secondary.opacity(0.6))
-                                Image(systemName: "arrow.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
-                                Text(item.written).font(.system(size: 12, weight: .medium))
-                                Spacer()
-                                Button("Dismiss") { model.dismissSuggestion(item) }.buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(.secondary)
-                                Button("Add") { model.acceptSuggestion(item) }.buttonStyle(SoftButtonStyle(prominent: true))
-                            }
-                            .padding(.horizontal, 16).padding(.vertical, 11)
-                            if item.id != suggestions.last?.id { Divider().padding(.leading, 16) }
-                        }
-                    }
-                    .background(WispStyle.surface, in: RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(WispStyle.accent.opacity(0.25), lineWidth: 1))
-                    Text("You corrected these after Wisp typed them. Add one and Wisp will hear and spell it your way. Wisp re-reads only the text it just typed, once, and learns nothing until you add it.")
-                        .font(.system(size: 10)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+            if !snippets {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.seal").foregroundStyle(WispStyle.accent)
+                    Text("Already knows \(TechVocabulary.terms.count) tech names and acronyms — GitHub, Kubernetes, Figma, Next.js, OAuth, CI/CD and more. Add your own names and terms here.")
+                        .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
             if adding {
@@ -344,7 +331,7 @@ struct LibraryView: View {
                     }
                 }.padding(20).background(WispStyle.surface, in: RoundedRectangle(cornerRadius: 13))
             }
-            if entries.isEmpty && !adding && (snippets || (model.saved.suggestions ?? []).isEmpty) {
+            if entries.isEmpty && !adding {
                 QuietEmptyState(icon: snippets ? "text.quote" : "character.book.closed", title: snippets ? "Your everyday phrases, on cue." : "Make introductions once.", detail: snippets ? "Save a sign-off, link, or a full reply.\nThen speak its name to insert it." : "Add the names and terms you use.\nWisp will remember how you spell them.")
             }
             ForEach(entries) { item in

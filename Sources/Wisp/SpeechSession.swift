@@ -40,6 +40,8 @@ struct Sentence {
     /// The lane shown live; switches only when another language is clearly more confident.
     private var leader = 0
     private var generation = UUID()
+    /// Below this, a final result of a word or two is treated as noise rather than speech.
+    static let noiseConfidence = 0.4
     private(set) var isDownloadingAssets = false
     /// Present only when "Save recordings for troubleshooting" is on.
     private var diagnostics: DiagnosticsRecorder?
@@ -59,8 +61,7 @@ struct Sentence {
 
     /// Returns as soon as the microphone is capturing. The recognizer finishes loading in the background.
     /// `locales` are the languages the person speaks (BCP-47); with two, each sentence goes to the more confident one.
-    /// `vocabulary` (dictionary spellings) biases recognition toward the person's names and terms.
-    func start(microphoneUID: String, locales: [String], vocabulary: [String] = []) async throws {
+    func start(microphoneUID: String, locales: [String]) async throws {
         let token = UUID(); generation = token
         guard await AVCaptureDevice.requestAccess(for: .audio) else { throw failure("Microphone access is off. Enable Wisp in System Settings → Privacy & Security → Microphone.") }
         guard token == generation else { throw CancellationError() }
@@ -91,7 +92,7 @@ struct Sentence {
         }
         guard token == generation else { await capture.stop(); throw CancellationError() }
         setupTask = Task {
-            do { try await prepareRecognizer(token: token, bridge: bridge, native: native, requested: locales, vocabulary: vocabulary) }
+            do { try await prepareRecognizer(token: token, bridge: bridge, native: native, requested: locales) }
             catch {
                 if generation == token, !(error is CancellationError) {
                     Log.speech.error("Recognizer setup failed: \(error.localizedDescription, privacy: .public)")
@@ -102,7 +103,7 @@ struct Sentence {
         }
     }
 
-    private func prepareRecognizer(token: UUID, bridge: AudioBridge, native: AVAudioFormat, requested: [String], vocabulary: [String]) async throws {
+    private func prepareRecognizer(token: UUID, bridge: AudioBridge, native: AVAudioFormat, requested: [String]) async throws {
         guard SpeechTranscriber.isAvailable else { throw failure("Apple’s on-device speech recognition is unavailable on this Mac.") }
         var locales: [Locale] = []
         for id in (requested.isEmpty ? ["en-US"] : requested).prefix(Languages.maxSelected) {
@@ -115,7 +116,7 @@ struct Sentence {
             do { _ = try await AssetInventory.reserve(locale: locale) } catch { Log.speech.error("Locale reservation failed: \(error.localizedDescription, privacy: .public)") }
         }
         // Voice activity detection drives auto-stop. If it can't be prepared, dictation still works on text and level alone.
-        do { try await prepare(token: token, bridge: bridge, native: native, locales: locales, vocabulary: vocabulary, detect: true) }
+        do { try await prepare(token: token, bridge: bridge, native: native, locales: locales, detect: true) }
         catch is CancellationError { throw CancellationError() }
         catch {
             Log.speech.notice("Speech detector unavailable, continuing without it: \(error.localizedDescription, privacy: .public)")
@@ -123,11 +124,11 @@ struct Sentence {
             if let analyzer { await analyzer.cancelAndFinishNow() }
             analyzer = nil
             guard token == generation else { throw CancellationError() }
-            try await prepare(token: token, bridge: bridge, native: native, locales: locales, vocabulary: vocabulary, detect: false)
+            try await prepare(token: token, bridge: bridge, native: native, locales: locales, detect: false)
         }
     }
 
-    private func prepare(token: UUID, bridge: AudioBridge, native: AVAudioFormat, locales: [Locale], vocabulary: [String], detect: Bool) async throws {
+    private func prepare(token: UUID, bridge: AudioBridge, native: AVAudioFormat, locales: [Locale], detect: Bool) async throws {
         let preset = SpeechTranscriber.Preset.progressiveTranscription
         let transcribers = locales.map {
             SpeechTranscriber(locale: $0, transcriptionOptions: preset.transcriptionOptions, reportingOptions: preset.reportingOptions,
@@ -147,12 +148,6 @@ struct Sentence {
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules, considering: native),
               let converter = AVAudioConverter(from: native, to: format) else { throw failure("No usable microphone input. Check your sound input in System Settings.") }
         let analyzer = SpeechAnalyzer(modules: modules)
-        let terms = Array(Set(vocabulary.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty && $0.count <= 60 })).prefix(200)
-        if !terms.isEmpty {
-            let context = AnalysisContext()
-            context.contextualStrings[.general] = Array(terms)
-            do { try await analyzer.setContext(context) } catch { Log.speech.notice("Vocabulary hints unavailable: \(error.localizedDescription, privacy: .public)") }
-        }
         try await analyzer.prepareToAnalyze(in: format)
         diagnostics?.openAudio(format: format)
         diagnostics?.record(["event": "config", "locales": locales.map { $0.identifier(.bcp47) }, "detector": detect, "inputRate": native.sampleRate, "inputChannels": Int(native.channelCount)])
@@ -168,6 +163,13 @@ struct Sentence {
                     let confidence = Self.confidence(result.text)
                     diagnostics?.record(["event": "text", "locale": lane.locale, "final": result.isFinal, "text": text, "confidence": confidence ?? -1,
                                          "start": result.range.start.seconds, "duration": result.range.duration.seconds])
+                    // A word or two at very low confidence is noise heard as speech (".2", a cough); leave it out.
+                    if result.isFinal, let confidence, confidence < Self.noiseConfidence, Usage.wordCount(text) <= 2 {
+                        diagnostics?.record(["event": "dropped", "locale": lane.locale, "text": text, "confidence": confidence])
+                        lane.provisional = ""; lane.live = nil
+                        publish()
+                        continue
+                    }
                     if result.isFinal {
                         lane.committed += text; lane.provisional = ""; lane.live = nil
                         if let confidence, !text.isEmpty { lane.finals.append((confidence, text.count)) }

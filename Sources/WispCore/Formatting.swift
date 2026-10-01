@@ -4,6 +4,10 @@ public enum Formatting {
     /// Deliberately narrow English rules. No inferred dates, tone changes, or paraphrasing.
     public static func clean(_ input: String) -> String {
         var text = input
+        // A sentence that started with a filler still starts with a capital: "Um, not a lot" → "Not a lot".
+        text = transform(text, pattern: "([.!?]\\s+)" + Fillers.pattern.replacingOccurrences(of: "(?i)", with: "(?i:") + ")[,\\s]+([a-z])") { groups in
+            groups[1] + groups[2].uppercased()
+        }
         // A filler takes its commas with it: "we should, hmm, ship it" → "we should ship it".
         text = text.replacingOccurrences(of: "(?:,\\s*)?" + Fillers.pattern + ",?\\s*", with: " ", options: .regularExpression)
         text = text.replacingOccurrences(of: "[ \\t]{2,}", with: " ", options: .regularExpression)

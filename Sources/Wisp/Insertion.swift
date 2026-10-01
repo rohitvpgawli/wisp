@@ -136,13 +136,6 @@ import Carbon
         down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
         Log.insertion.info("Removed the last sentence from \(destination.name, privacy: .public)")
     }
-    /// The current text of the field a sentence was typed into, when the app exposes it.
-    static func text(of destination: Destination) -> String? {
-        guard trusted, let element = destination.element else { return nil }
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value) == .success else { return nil }
-        return value as? String
-    }
     /// Whether two snapshots point at the same text field in the same app.
     static func sameField(_ a: Destination, _ b: Destination) -> Bool {
         guard a.pid == b.pid else { return false }
