@@ -32,6 +32,15 @@ public enum Formatting {
         }
         // "300 dollars" (digits, as the on-device AI writes them) → "$300"
         text = text.replacingOccurrences(of: "(?i)\\b(\\d[\\d,]*(?:\\.\\d+)?) dollars?\\b", with: "\\$$1", options: .regularExpression)
+        // Ordinals under ten read as words, as style guides write them: "5th floor" → "fifth floor". Dates stay digits.
+        let month = "January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec"
+        text = transform(text, pattern: "(?i)(?<!(?:\(month))\\.? )\\b([1-9])(st|nd|rd|th)\\b(?! of (?:\(month))\\b)") { groups in
+            let words = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth"]
+            let suffixes = ["st", "nd", "rd", "th", "th", "th", "th", "th", "th"]
+            guard let n = Int(groups[1]), suffixes[n - 1] == groups[2].lowercased() else { return groups[0] }
+            return words[n - 1]
+        }
+        if let start = text.first, start.isLowercase, input.first.map({ $0.isNumber }) == true { text = start.uppercased() + text.dropFirst() }
         let day = "Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday"
         text = text.replacingOccurrences(of: "(?i)\\b(?:\(day))[,]? (?:scratch that|no wait|I mean)[,]? (\(day))\\b", with: "$1", options: .regularExpression)
         text = text.trimmingCharacters(in: .whitespacesAndNewlines)

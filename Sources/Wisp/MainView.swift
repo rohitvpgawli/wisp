@@ -237,11 +237,15 @@ struct MainView: View {
                 Divider()
                 settingToggle("Copy only", "Keep text on your clipboard. Paste it yourself.", value: $model.copyOnly)
                 Divider()
-                settingToggle("Cleanup", "Removes um, uh and repeated words, and formats numbers and times. Instant, and never changes your meaning.", value: $model.cleanup)
-                if model.cleanup && model.smartCleanupAvailable {
-                    Divider()
-                    settingToggle("Fix self-corrections (experimental)", "Uses Apple’s on-device AI to turn “Friday, no wait, Thursday” into “Thursday”. Works best on short, simple corrections and adds about half a second.", value: $model.aiCorrections)
-                }
+                HStack {
+                    settingDescription("Cleanup", model.cleanupLevel.detail)
+                    Spacer(minLength: 18)
+                    Picker("Cleanup", selection: $model.cleanupLevel) {
+                        Text("None").tag(Model.CleanupLevel.none)
+                        Text("Standard").tag(Model.CleanupLevel.standard)
+                        if model.smartCleanupAvailable || model.cleanupLevel == .smart { Text("Smart").tag(Model.CleanupLevel.smart) }
+                    }.labelsHidden().pickerStyle(.segmented).fixedSize().controlSize(.small)
+                }.padding(16)
                 Divider()
                 settingToggle("Spoken punctuation", "Say “comma” or “new paragraph” to format text.", value: $model.commands)
             }

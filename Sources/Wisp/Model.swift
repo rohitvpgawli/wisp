@@ -71,7 +71,7 @@ struct SavedState: Codable {
     @Published var saved = SavedState()
     @Published var shortcut: Shortcut = Model.loadShortcut(key: "shortcut", fallback: .standard)
     @Published var notesShortcut: Shortcut = Model.loadShortcut(key: "notesShortcut", fallback: .notesStandard)
-    @Published var pauseDuration = UserDefaults.standard.object(forKey: "pauseDuration") as? Double ?? 2.0 { didSet { UserDefaults.standard.set(pauseDuration, forKey: "pauseDuration") } }
+    @Published var pauseDuration = UserDefaults.standard.object(forKey: "pauseDuration") as? Double ?? 1.5 { didSet { UserDefaults.standard.set(pauseDuration, forKey: "pauseDuration") } }
     /// Languages the person dictates in (BCP-47), at most two. With two, each sentence goes to the more confident recognizer.
     @Published var languages: [String] = UserDefaults.standard.stringArray(forKey: "languages") ?? [Locale.preferredLanguages.first ?? "en-US"] {
         didSet { UserDefaults.standard.set(languages, forKey: "languages") }
@@ -87,6 +87,21 @@ struct SavedState: Codable {
     /// Experimental: Apple's on-device AI resolves self-corrections ("Friday, no wait, Thursday"). Off by default;
     /// the small model handles simple corrections but not ones spanning sentences.
     @Published var aiCorrections = UserDefaults.standard.bool(forKey: "aiCorrections") { didSet { UserDefaults.standard.set(aiCorrections, forKey: "aiCorrections") } }
+    enum CleanupLevel: Hashable {
+        case none, standard, smart
+        var detail: String {
+            switch self {
+            case .none: return "Your exact words as heard. Only your own dictionary, snippets and spoken commands apply."
+            case .standard: return "Removes um, uh and repeated words, formats numbers and times, and spells tech names right. Never changes your meaning."
+            case .smart: return "Standard, plus Apple’s on-device AI turns “Friday, no wait, Thursday” into “Thursday”. Adds about half a second to corrected sentences."
+            }
+        }
+    }
+    /// One setting over the two stored flags, so existing preferences carry over.
+    var cleanupLevel: CleanupLevel {
+        get { !cleanup ? .none : aiCorrections ? .smart : .standard }
+        set { cleanup = newValue != .none; aiCorrections = newValue == .smart }
+    }
     @Published var commands = UserDefaults.standard.bool(forKey: "commands") { didSet { UserDefaults.standard.set(commands, forKey: "commands") } }
     @Published var keepHistory = UserDefaults.standard.object(forKey: "history") as? Bool ?? true { didSet { UserDefaults.standard.set(keepHistory, forKey: "history") } }
     @Published var sound = UserDefaults.standard.object(forKey: "sound") as? Bool ?? true { didSet { UserDefaults.standard.set(sound, forKey: "sound") } }
@@ -442,6 +457,7 @@ struct SavedState: Codable {
         // The rules still run after the AI: they only format times and amounts it left in words.
         let processed = TextProcessor.process(text, commands: commands, cleanup: cleanup, dictionary: saved.dictionary, snippets: [])
         // Built-in tech names and acronyms, then near-miss spellings of your terms and the built-in ones.
+        guard cleanup else { return processed }
         let tech = TechVocabulary.apply(processed)
         return Vocabulary.correct(tech, terms: saved.dictionary.map(\.written) + TechVocabulary.terms, isWord: Self.isDictionaryWord)
     }
