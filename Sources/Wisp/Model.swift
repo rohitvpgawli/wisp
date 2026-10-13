@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Combine
 import WispCore
 import Speech
 
@@ -59,7 +60,8 @@ struct SavedState: Codable {
     @Published var requestedTab: String?
     private var idleTimer: Task<Void, Never>?
     @Published var saved = SavedState()
-    @Published var shortcut: Shortcut = Model.loadShortcut()
+    @Published var shortcut: Shortcut = Model.loadShortcut(key: "shortcut", fallback: .standard)
+    @Published var notesShortcut: Shortcut = Model.loadShortcut(key: "notesShortcut", fallback: .notesStandard)
     @Published var pauseDuration = UserDefaults.standard.object(forKey: "pauseDuration") as? Double ?? 2.0 { didSet { UserDefaults.standard.set(pauseDuration, forKey: "pauseDuration") } }
     /// Languages the person dictates in (BCP-47), at most two. With two, each sentence goes to the more confident recognizer.
     @Published var languages: [String] = UserDefaults.standard.stringArray(forKey: "languages") ?? [Locale.preferredLanguages.first ?? "en-US"] {
@@ -79,11 +81,22 @@ struct SavedState: Codable {
     @Published var commands = UserDefaults.standard.bool(forKey: "commands") { didSet { UserDefaults.standard.set(commands, forKey: "commands") } }
     @Published var keepHistory = UserDefaults.standard.object(forKey: "history") as? Bool ?? true { didSet { UserDefaults.standard.set(keepHistory, forKey: "history") } }
     @Published var sound = UserDefaults.standard.object(forKey: "sound") as? Bool ?? true { didSet { UserDefaults.standard.set(sound, forKey: "sound") } }
+    /// Bump to show the welcome guide again after it changes meaningfully.
+    static let onboardingVersion = 1
+    /// Whether the welcome guide is done. People who opened Wisp before the guide existed are already set up.
+    @Published var onboarded = UserDefaults.standard.integer(forKey: "onboardingVersion") >= Model.onboardingVersion || UserDefaults.standard.bool(forKey: "hasOpenedWisp") {
+        didSet { UserDefaults.standard.set(onboarded ? Self.onboardingVersion : 0, forKey: "onboardingVersion"); UserDefaults.standard.removeObject(forKey: "hasOpenedWisp") }
+    }
     var showHUD: (() -> Void)?
     var hideHUD: (() -> Void)?
-    /// Registers a global shortcut; false when another app owns it.
-    var registerShortcut: ((Shortcut) -> Bool)?
-    var suspendShortcut: (() -> Void)?
+    /// Registers a global shortcut for one action; false when another app owns it.
+    var registerShortcut: ((Shortcut, HotkeyAction) -> Bool)?
+    var suspendShortcut: ((HotkeyAction) -> Void)?
+    /// Meeting notes, started from the bottom launcher or the menu bar.
+    let notetaker = Notetaker()
+    /// Wisp Notes is starting or recording.
+    @Published private(set) var notesActive = false
+    private var subscriptions = Set<AnyCancellable>()
     private let speech = SpeechSession()
     private let smartCleanup = SmartCleanup()
     private var destination: Insertion.Destination?
@@ -107,6 +120,8 @@ struct SavedState: Codable {
     private var finishRequested = false
     private var sessionEntry: UUID?
     private var lastInserted: (text: String, destination: Insertion.Destination)?
+    /// Sentences that had nowhere to go (no text field in focus), shown to copy when the session ends.
+    private var unplaced: [String] = []
     /// Set after each inserted sentence: the next one targets wherever the person is typing when they start it.
     private var needsTarget = false
     /// When the current sentence's speech began, for measuring speaking time (thinking pauses excluded).
@@ -115,6 +130,7 @@ struct SavedState: Codable {
     private var languageHintShown = false
     /// Below this, a sentence probably wasn't in any language Wisp is listening for.
     static let lowConfidence = 0.5
+    static let noTarget = "Copy when done"
     private let path = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Wisp/state.json")
     var active: Bool { [.preparing, .listening, .finishing].contains(phase) }
     /// Review and copy-only modes handle one dictation at a time; otherwise a pause inserts the sentence and listening continues.
@@ -129,6 +145,7 @@ struct SavedState: Codable {
     }
 
     init() {
+        notetaker.onImport = { [weak self] in self?.importRecording($0) }
         if let data = try? Data(contentsOf: path), let stored = try? JSONDecoder().decode(SavedState.self, from: data) { saved = stored }
         Task { [weak self] in
             let ids = await SpeechTranscriber.supportedLocales.map { $0.identifier(.bcp47) }
@@ -142,6 +159,20 @@ struct SavedState: Codable {
             if !saved.history.isEmpty { persist() }
         }
         message = idleMessage
+        // While Wisp Notes records, the notch shows only that (a red waveform) and dictation stays off.
+        notetaker.$state.map { state -> Bool in
+            switch state { case .starting, .recording: return true; default: return false }
+        }
+        .removeDuplicates().dropFirst()
+        .sink { [weak self] active in
+            guard let self else { return }
+            notesActive = active
+            if active {
+                if self.active { cancel() }
+                idleTimer?.cancel(); idleVisible = false
+                showHUD?()
+            } else if phase == .ready { showIdle() }
+        }.store(in: &subscriptions)
         speech.onLevel = { [weak self] level in self?.heard(level: level) }
         speech.onText = { [weak self] final, tail in
             guard let self, phase == .listening || phase == .finishing else { return }
@@ -199,6 +230,8 @@ struct SavedState: Codable {
     func press() {
         guard !keyDown else { return }
         keyDown = true
+        // Wisp Notes is recording: the shortcut does nothing.
+        guard !notesActive else { return }
         if active { holdStart = nil; held = false; finish(); return }
         holdStart = Date(); held = true
         begin()
@@ -211,33 +244,40 @@ struct SavedState: Codable {
         if Date().timeIntervalSince(start) >= Self.holdThreshold { finish() }
         else { lastEvidence = Date(); lastWords = Date() }   // A tap: keep listening hands-free; the pause clock starts now.
     }
+    func shortcut(for action: HotkeyAction) -> Shortcut {
+        action == .dictate ? shortcut : notesShortcut
+    }
     /// Validates, registers, and saves a new shortcut. Returns an explanation when it can't be used.
-    func setShortcut(_ new: Shortcut) -> String? {
-        if let problem = new.problem { _ = registerShortcut?(shortcut); return problem }
-        guard registerShortcut?(new) ?? false else {
-            _ = registerShortcut?(shortcut)
+    func setShortcut(_ new: Shortcut, for action: HotkeyAction = .dictate) -> String? {
+        let current = shortcut(for: action)
+        let other = shortcut(for: action == .dictate ? .notes : .dictate)
+        if let problem = new.problem { _ = registerShortcut?(current, action); return problem }
+        if new == other { return "\(new.display) is already used for \(action == .dictate ? "the notetaker" : "dictation"). Try a different combination." }
+        guard registerShortcut?(new, action) ?? false else {
+            _ = registerShortcut?(current, action)
             return "\(new.display) is already used by another app. Try a different combination."
         }
-        shortcut = new
-        if let data = try? JSONEncoder().encode(new) { UserDefaults.standard.set(data, forKey: "shortcut") }
+        let key: String
+        if action == .dictate { shortcut = new; key = "shortcut" } else { notesShortcut = new; key = "notesShortcut" }
+        if let data = try? JSONEncoder().encode(new) { UserDefaults.standard.set(data, forKey: key) }
         if phase == .ready { message = idleMessage }
         return nil
     }
-    private static func loadShortcut() -> Shortcut {
-        guard let data = UserDefaults.standard.data(forKey: "shortcut"), let stored = try? JSONDecoder().decode(Shortcut.self, from: data) else { return .standard }
+    private static func loadShortcut(key: String, fallback: Shortcut) -> Shortcut {
+        guard let data = UserDefaults.standard.data(forKey: key), let stored = try? JSONDecoder().decode(Shortcut.self, from: data) else { return fallback }
         return stored
     }
 
     // MARK: Dictation
 
     func begin() {
-        guard !active || isPreview else { return }
+        guard !active || isPreview, !notesActive else { return }
         idleTimer?.cancel(); idleVisible = false
         // A new press always starts fresh, dismissing any result still on screen.
         if phase != .ready || isPreview { reset() }
         if cleanup && aiCorrections { smartCleanup.prewarm() }
         destination = Insertion.capture()
-        targetName = destination?.name ?? "your app"
+        targetName = destination?.name ?? Self.noTarget
         Log.insertion.notice("Dictation target at start: \(self.destination?.name ?? "none (Wisp was active)", privacy: .public)")
         phase = .preparing; message = ""; pendingStop = false
         let session = UUID(); token = session
@@ -269,7 +309,7 @@ struct SavedState: Codable {
                 try? await Task.sleep(for: .milliseconds(50))
                 guard token == session, phase == .listening else { return }
                 if isPreview || committing { continue }
-                let quiet = sentencesInserted > 0 ? Self.sessionIdleTimeout : Self.noSpeechTimeout
+                let quiet = sentencesInserted > 0 || !unplaced.isEmpty ? Self.sessionIdleTimeout : Self.noSpeechTimeout
                 // Mid-sentence, sound counts as still talking; between sentences, only new words do.
                 switch Endpointing.decide(now: Date(), lastEvidence: transcript.isEmpty ? lastWords : lastEvidence, hasText: !transcript.isEmpty, recognizerReadyAt: recognizerReadyAt,
                                           held: held, pause: pauseDuration, noSpeechTimeout: quiet) {
@@ -278,8 +318,9 @@ struct SavedState: Codable {
                     if continuous { await commitSentence(session) } else { finish(); return }
                 case .dismiss:
                     Log.speech.info("Quiet for \(quiet, privacy: .public)s; ending session after \(self.sentencesInserted, privacy: .public) sentences")
-                    if sentencesInserted > 0 && sound { NSSound(named: "Pop")?.play() }
-                    cancel(); return
+                    if (sentencesInserted > 0 || !unplaced.isEmpty) && sound { NSSound(named: "Pop")?.play() }
+                    if !unplaced.isEmpty { showUnplaced() } else { cancel() }
+                    return
                 }
             }
         }
@@ -334,8 +375,19 @@ struct SavedState: Codable {
             if let name = destination?.name { targetName = name; Log.insertion.notice("Dictation target at insert: \(name, privacy: .public)") }
         }
         guard let target = destination else {
-            transcript = text
-            throw NSError(domain: "Wisp", code: 3, userInfo: [NSLocalizedDescriptionKey: "Wisp was the active app, so there was nowhere to type. Copy your text below."])
+            // No text field in focus (Finder or Wisp frontmost): keep the sentence to copy when the session ends.
+            guard TextProcessor.hasWords(text) else { return }
+            let piece = Segmenting.piece(after: unplaced.last, next: text, sameField: true)
+            speech.note(["event": "unplaced", "processed": text])
+            unplaced.append(piece)
+            lastInserted = nil   // "Scratch that" now means this sentence.
+            transcript = ""; volatileTail = ""
+            tally(piece, spoken: spoken, newDictation: unplaced.count == 1 && sentencesInserted == 0)
+            record(piece, app: "Copy")
+            needsTarget = true
+            targetName = Self.noTarget
+            show("No text field in focus. Wisp will keep this for you to copy.", session: session)
+            return
         }
         let sameField = lastInserted.map { Insertion.sameField($0.destination, target) } ?? false
         let piece = Segmenting.piece(after: lastInserted?.text, next: text, sameField: sameField)
@@ -387,7 +439,15 @@ struct SavedState: Codable {
     /// Saves to history. Every sentence of a session accumulates in one entry, persisted as it goes.
     /// "Scratch that": removes the sentence Wisp just inserted, only if the field still ends with exactly that text.
     private func undoLast(_ session: UUID) async {
-        guard let last = lastInserted else { show("Nothing to remove yet.", session: session); return }
+        guard let last = lastInserted else {
+            // The last sentence had nowhere to go; it only needs to leave the text kept for copying.
+            if let piece = unplaced.popLast() {
+                unrecord(piece); justRemoved = true
+                Task { try? await Task.sleep(for: .seconds(1.2)); if token == session { justRemoved = false } }
+                return
+            }
+            show("Nothing to remove yet.", session: session); return
+        }
         await Insertion.waitForModifierRelease()
         guard token == session else { return }
         do {
@@ -415,7 +475,6 @@ struct SavedState: Codable {
         }
     }
     /// A sentence the recognizer barely understood usually means another language. Suggest adding it, once.
-    /// Unused while languages are parked (see MainView's Settings).
     private func hintLanguageIfUnsure(_ sentence: Sentence, session: UUID) {
         guard !languageHintShown, languages.count < 2, let confidence = sentence.confidence, confidence < Self.lowConfidence,
               Usage.wordCount(sentence.text) >= 3 else { return }
@@ -490,6 +549,7 @@ struct SavedState: Codable {
                 if continuous && VoiceCommands.isUndo(raw) {
                     await undoLast(session)
                     guard token == session else { return }
+                    if !unplaced.isEmpty { showUnplaced(); return }
                     if sentencesInserted == 0 { cancel(); return }
                     phase = .delivered; message = ""
                     Task { try? await Task.sleep(for: .seconds(1.2)); if token == session && phase == .delivered { cancel() } }
@@ -500,6 +560,7 @@ struct SavedState: Codable {
                 transcript = text; volatileTail = ""
                 if continuous {
                     if !text.isEmpty { try await insertSentence(text, said: raw, session: session, spoken: spoken) }
+                    if !unplaced.isEmpty { showUnplaced(); return }
                     guard sentencesInserted > 0 else { cancel(); return }
                     if !languageHintShown { message = "" }
                     phase = .delivered
@@ -520,6 +581,16 @@ struct SavedState: Codable {
             } catch { if token == session, !(error is CancellationError) { recover(error.localizedDescription) } }
         }
     }
+    static let noTargetMessage = "No text field was in focus, so there was nowhere to type. Copy your text below."
+    /// Ends the session showing the sentences that had nowhere to go, with Copy.
+    private func showUnplaced() {
+        endpointer?.cancel(); watchdog?.cancel(); speech.cancel()
+        audioLevel = 0; pauseProgress = 0; held = false; receipt = nil
+        transcript = unplaced.joined(); volatileTail = ""
+        targetName = sentencesInserted > 0 ? "Not inserted" : "Your text"
+        phase = .review; message = Self.noTargetMessage
+        showHUD?()
+    }
     func insert() {
         if isPreview { cancel(); return }
         Task { await deliver() }
@@ -532,7 +603,7 @@ struct SavedState: Codable {
             if let name = destination?.name { targetName = name; Log.insertion.notice("Dictation target at finish: \(name, privacy: .public)") }
         }
         guard destination != nil else {
-            phase = .review; message = "Wisp was the active app, so there was nowhere to type. Copy your text below."
+            phase = .review; message = Self.noTargetMessage
             return
         }
         let session = token
@@ -548,7 +619,7 @@ struct SavedState: Codable {
         } catch {
             guard token == session else { return }
             Log.insertion.error("Insertion refused: \(error.localizedDescription, privacy: .public)")
-            phase = .recovery; message = error.localizedDescription; showHUD?()
+            phase = .recovery; message = FriendlyError.message(error.localizedDescription); showHUD?()
         }
     }
     func preview(_ state: Phase) {
@@ -572,12 +643,30 @@ struct SavedState: Codable {
         Insertion.copy(transcript); copied = true
     }
     /// Menu-bar start/stop: always hands-free.
-    func toggle() { active ? finish() : begin() }
+    func toggle() {
+        guard !notesActive else { return }
+        active ? finish() : begin()
+    }
+    /// Starts or stops Wisp Notes. Only one thing records at a time, so any dictation in progress ends first.
+    func toggleNotes() {
+        if active { cancel() }
+        notetaker.toggle(languages: languages, microphoneUID: microphoneUID)
+    }
+    /// Notes from a recording made elsewhere. Like a meeting, it ends any dictation first.
+    func importRecording(_ url: URL) {
+        if active { cancel() }
+        Task { await notetaker.importRecording(url, languages: languages) }
+    }
+    /// The file picker, from the menu bar or the Home page.
+    func chooseRecording() {
+        guard notetaker.canImport() else { return }
+        if let url = RecordingImport.choose() { importRecording(url) }
+    }
     private func reset() {
         token = UUID(); startTask?.cancel(); watchdog?.cancel(); endpointer?.cancel(); speech.cancel()
         isPreview = false; expanded = false; audioLevel = 0; startedAt = nil; copied = false; pauseProgress = 0
         transcript = ""; volatileTail = ""; recognizerReadyAt = nil; detectorReporting = false; noiseGate = NoiseGate()
-        committing = false; finishRequested = false; sessionEntry = nil; lastInserted = nil; sentencesInserted = 0; justInserted = false; justRemoved = false; receipt = nil; languageHintShown = false; needsTarget = false; sentenceStart = nil
+        committing = false; finishRequested = false; sessionEntry = nil; lastInserted = nil; unplaced = []; sentencesInserted = 0; justInserted = false; justRemoved = false; receipt = nil; languageHintShown = false; needsTarget = false; sentenceStart = nil
     }
     /// Ends whatever is happening and rests in the idle pill (or hides completely after a preview).
     func cancel() {
@@ -601,13 +690,13 @@ struct SavedState: Codable {
     func hideIdle() {
         idleTimer?.cancel()
         idleVisible = false
-        if phase == .ready { hideHUD?() }
+        if phase == .ready && !notesActive { hideHUD?() }
     }
     func recover(_ error: String) {
         Log.app.error("Recovered from failure: \(error, privacy: .public)")
         token = UUID(); watchdog?.cancel(); endpointer?.cancel(); speech.cancel()
         held = false; holdStart = nil; pauseProgress = 0; volatileTail = ""; committing = false; finishRequested = false; justInserted = false
-        phase = .recovery; message = error; showHUD?()
+        phase = .recovery; message = FriendlyError.message(error); showHUD?()
     }
     #if DEBUG
     /// Set by visual snapshot runs, which load synthetic data that must never reach state.json.

@@ -177,5 +177,51 @@ check("Names heard as names snap", names("Removing the backend from Hiroku to Ve
 check("Capitalized ordinary names stay", names("Ask Mark about Monday and Friday"), "Ask Mark about Monday and Friday")
 check("Known mishearings apply anywhere", names("Versal is fast."), "Vercel is fast.")
 check("A sentence-initial real word isn't treated as a name", Vocabulary.correct("Print it now.", terms: TechVocabulary.terms, isWord: { realWords.contains($0.lowercased()) }), "Print it now.")
+// Meeting notes
+let meetingLines: [MeetingNotes.Line] = [.init(speaker: .them, start: 5, text: "Can we ship Friday?"), .init(speaker: .me, start: 0, text: "Hi all."),
+                                         .init(speaker: .me, start: 2, text: "Quick sync on the launch."), .init(speaker: .them, start: 7, text: " ")]
+check("Meeting lines merge by speaker in time order", MeetingNotes.transcript(MeetingNotes.merge(meetingLines)).joined(separator: "|"), "You: Hi all. Quick sync on the launch.|Others: Can we ship Friday?")
+check("One speaker is not labeled", MeetingNotes.transcript(MeetingNotes.merge([.init(speaker: .me, start: 0, text: "Note to self.")])).joined(), "Note to self.")
+let longSpeech = (1...30).map { "Sentence number \($0) is here." }.joined(separator: " ")
+check("Long speech splits into paragraphs between sentences", MeetingNotes.merge([.init(speaker: .me, start: 0, text: longSpeech)]).map { String(MeetingNotes.words($0.text)) }.joined(separator: ","), "90,60")
+check("Chunks split between paragraphs", MeetingNotes.chunks(["one two three", "four five", "six"], words: 4).joined(separator: "|"), "one two three|four five\nsix")
+let reply = """
+**Title:** Launch sync
+## Summary
+- The launch moves to Friday.
+Nonetheless, QA needs two more days.
+Decisions:
+1. Ship Friday
+ACTION ITEMS
+• Priya books the room
+- [ ] Rohit updates the pricing page
+"""
+let parsed = MeetingNotes.parse(reply)
+check("Notes title", parsed.title, "Launch sync")
+check("Notes summary", parsed.summary.joined(separator: "|"), "The launch moves to Friday.|Nonetheless, QA needs two more days.")
+check("Notes decisions", parsed.decisions.joined(separator: "|"), "Ship Friday")
+check("Notes actions", parsed.actions.joined(separator: "|"), "Priya books the room|Rohit updates the pricing page")
+check("Empty sections stay empty", MeetingNotes.parse("Summary:\n- Short call.\nAction items:\n- None.\nDecisions:\nNo decisions were made.").actions.count + MeetingNotes.parse("Decisions:\nNo decisions were made.").decisions.count == 0 ? "empty" : "kept", "empty")
+check("Notes title prefix", MeetingNotes.title(topic: " Launch sync.", date: Date(timeIntervalSince1970: 1_791_906_060), timeZone: TimeZone(identifier: "UTC")!), "Wisp-2026-10-13 15:41- Launch sync")
+check("Notes title without a topic", MeetingNotes.title(topic: "", date: Date(timeIntervalSince1970: 0), timeZone: TimeZone(identifier: "UTC")!), "Wisp-1970-01-01 00:00- Meeting")
+let meetingDocument = MeetingNotes.document(notes: .init(summary: ["Launch moves"], actions: ["You: tell marketing"]), transcript: ["You: hi", "Others: hello"])
+check("Notes document", meetingDocument, "Summary\n- Launch moves\n\nAction items\n- You: tell marketing\n\nTranscript\nYou: hi\n\nOthers: hello")
+check("Edited document becomes Notes HTML", MeetingNotes.html(title: "A <b>", subtitle: "Today", document: meetingDocument + "\n\n## Extra\nx < y"),
+      "<div><h1>A &lt;b&gt;</h1></div><div>Today</div><div><br></div><div><h2>Summary</h2></div><ul><li>Launch moves</li></ul><div><br></div><div><h2>Action items</h2></div><ul><li>You: tell marketing</li></ul><div><br></div><div><h2>Transcript</h2></div><div><b>You</b>: hi</div><div><br></div><div><b>Others</b>: hello</div><div><br></div><div><br></div><div><h2>Extra</h2></div><div>x &lt; y</div>")
+check("Speech service errors read plainly", FriendlyError.message("RecogRejected"), "Apple’s speech service was busy. Try again in a moment.")
+check("Raw NSError text is hidden", FriendlyError.message("The operation couldn’t be completed. (com.apple.coreaudio.avfaudio error -10868.)"), "The audio device couldn’t start. Check your sound settings and try again.")
+check("Wisp's own messages pass through", FriendlyError.message("Microphone access is off."), "Microphone access is off.")
+// Importing a recording
+check("Voice memos and video files are accepted", ["Team sync.M4A", "call.mp4", "memo.mp3", "a.wav", "notes.txt", "noext"].map { MeetingImport.accepts($0) ? "y" : "n" }.joined(), "yyyynn")
+check("Small recordings attach as they are", String(describing: MeetingImport.attachment(size: 12_000_000)), "original")
+check("Large recordings attach as a compact copy", String(describing: MeetingImport.attachment(size: 50_000_001)), "compactCopy")
+check("Reading is the first tenth of progress", String(MeetingImport.percent(read: 600, transcribed: 0, duration: 600)), "10")
+check("Transcribing fills the rest", String(MeetingImport.percent(read: 600, transcribed: 300, duration: 600)), "55")
+check("Progress never claims done early", String(MeetingImport.percent(read: 700, transcribed: 700, duration: 600)), "99")
+check("Progress without a duration", String(MeetingImport.percent(read: 5, transcribed: 5, duration: 0)), "0")
+check("Imported topic is the file name", MeetingImport.topic(fileName: "Team sync 3.m4a"), "Team sync 3")
+check("Imported topic without a name", MeetingImport.topic(fileName: ".m4a"), "Recording")
+check("Imported notice names the file", MeetingImport.notice(fileName: "a.m4a"), "Made from “a.m4a”. One recording can’t tell voices apart, so the transcript isn’t split by speaker.")
+check("Imported speech is one unlabeled voice", MeetingNotes.transcript(MeetingNotes.merge([.init(speaker: .me, start: 0, text: "Hi."), .init(speaker: .me, start: 3, text: "Hello.")])).joined(separator: "|"), "Hi. Hello.")
 if failures > 0 { exit(1) }
 print("All core checks passed.")

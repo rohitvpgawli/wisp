@@ -105,16 +105,9 @@ struct Sentence {
 
     private func prepareRecognizer(token: UUID, bridge: AudioBridge, native: AVAudioFormat, requested: [String]) async throws {
         guard SpeechTranscriber.isAvailable else { throw failure("Apple’s on-device speech recognition is unavailable on this Mac.") }
-        var locales: [Locale] = []
-        for id in (requested.isEmpty ? ["en-US"] : requested).prefix(Languages.maxSelected) {
-            if let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: id)),
-               !locales.contains(where: { $0.identifier(.bcp47) == locale.identifier(.bcp47) }) { locales.append(locale) }
-        }
+        let locales = await SpeechAssets.locales(for: requested)
         guard !locales.isEmpty else { throw failure("None of your chosen languages is available for on-device dictation. Pick another in Wisp Settings.") }
-        let reserved = await AssetInventory.reservedLocales
-        for locale in locales where !reserved.contains(where: { $0.identifier(.bcp47) == locale.identifier(.bcp47) }) {
-            do { _ = try await AssetInventory.reserve(locale: locale) } catch { Log.speech.error("Locale reservation failed: \(error.localizedDescription, privacy: .public)") }
-        }
+        await SpeechAssets.reserve(locales)
         // Voice activity detection drives auto-stop. If it can't be prepared, dictation still works on text and level alone.
         do { try await prepare(token: token, bridge: bridge, native: native, locales: locales, detect: true) }
         catch is CancellationError { throw CancellationError() }
@@ -129,12 +122,8 @@ struct Sentence {
     }
 
     private func prepare(token: UUID, bridge: AudioBridge, native: AVAudioFormat, locales: [Locale], detect: Bool) async throws {
-        let preset = SpeechTranscriber.Preset.progressiveTranscription
-        let transcribers = locales.map {
-            SpeechTranscriber(locale: $0, transcriptionOptions: preset.transcriptionOptions, reportingOptions: preset.reportingOptions,
-                              attributeOptions: preset.attributeOptions.union([.transcriptionConfidence]))
-        }
-        let detector = detect ? SpeechDetector(detectionOptions: .init(sensitivityLevel: .medium), reportResults: true) : nil
+        let transcribers = locales.map(SpeechAssets.transcriber)
+        let detector = detect ? SpeechAssets.detector() : nil
         var modules: [any SpeechModule] = transcribers
         if let detector { modules.insert(detector, at: 0) }
         if let download = try await AssetInventory.assetInstallationRequest(supporting: modules) {
@@ -240,8 +229,16 @@ struct Sentence {
         guard session == generation else { throw CancellationError() }
         bridge?.close(); bridge = nil
         try await analyzer?.finalizeAndFinishThroughEndOfInput()
-        for task in resultTasks { try await task.value }
+        // A language lane the speech service refused shouldn't cost the words another lane heard.
+        var refused: Error?
+        for task in resultTasks {
+            do { try await task.value } catch is CancellationError { throw CancellationError() } catch {
+                Log.speech.error("A recognizer stopped early: \(error.localizedDescription, privacy: .public)")
+                refused = refused ?? error
+            }
+        }
         guard session == generation else { throw CancellationError() }
+        if let refused, lanes.allSatisfy({ ($0.current + $0.provisional).trimmingCharacters(in: .whitespaces).isEmpty }) { throw refused }
         analyzer = nil; resultTasks = []; setupTask = nil
         let sentence = choose(includingVolatile: true)
         diagnostics?.close(); diagnostics = nil
@@ -387,5 +384,54 @@ private actor AudioCapture {
         if let observer { NotificationCenter.default.removeObserver(observer); self.observer = nil }
         engine.stop()
         if tapped { engine.inputNode.removeTap(onBus: 0); tapped = false }
+    }
+}
+
+/// Apple's speech models for the chosen languages. Shared by `SpeechSession` and onboarding, so both check the same modules.
+@MainActor enum SpeechAssets {
+    enum State: Equatable { case checking, ready, needsDownload, downloading(Double), unsupported, failed(String) }
+    /// The chosen languages that Apple transcribes on this Mac, at most two, without duplicates.
+    static func locales(for requested: [String]) async -> [Locale] {
+        var locales: [Locale] = []
+        for id in (requested.isEmpty ? ["en-US"] : requested).prefix(Languages.maxSelected) {
+            if let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: id)),
+               !locales.contains(where: { $0.identifier(.bcp47) == locale.identifier(.bcp47) }) { locales.append(locale) }
+        }
+        return locales
+    }
+    static func transcriber(_ locale: Locale) -> SpeechTranscriber {
+        let preset = SpeechTranscriber.Preset.progressiveTranscription
+        return SpeechTranscriber(locale: locale, transcriptionOptions: preset.transcriptionOptions, reportingOptions: preset.reportingOptions,
+                                 attributeOptions: preset.attributeOptions.union([.transcriptionConfidence]))
+    }
+    static func detector() -> SpeechDetector { SpeechDetector(detectionOptions: .init(sensitivityLevel: .medium), reportResults: true) }
+    static func reserve(_ locales: [Locale]) async {
+        let reserved = await AssetInventory.reservedLocales
+        for locale in locales where !reserved.contains(where: { $0.identifier(.bcp47) == locale.identifier(.bcp47) }) {
+            do { _ = try await AssetInventory.reserve(locale: locale) } catch { Log.speech.error("Locale reservation failed: \(error.localizedDescription, privacy: .public)") }
+        }
+    }
+    private static func modules(_ locales: [Locale]) -> [any SpeechModule] { [detector()] + locales.map(transcriber) }
+    static func state(for languages: [String]) async -> State {
+        guard SpeechTranscriber.isAvailable else { return .unsupported }
+        let locales = await locales(for: languages)
+        guard !locales.isEmpty else { return .unsupported }
+        switch await AssetInventory.status(forModules: modules(locales)) {
+        case .installed: return .ready
+        case .downloading: return .downloading(0)
+        case .supported: return .needsDownload
+        default: return .unsupported
+        }
+    }
+    /// Downloads whatever is missing, reporting progress from 0 to 1. Returns at once when everything is installed.
+    static func install(_ languages: [String], progress: @escaping (Double) -> Void) async throws {
+        let locales = await locales(for: languages)
+        await reserve(locales)
+        guard let request = try await AssetInventory.assetInstallationRequest(supporting: modules(locales)) else { return }
+        let watcher = Task { @MainActor in
+            while !Task.isCancelled { progress(request.progress.fractionCompleted); try? await Task.sleep(for: .milliseconds(200)) }
+        }
+        defer { watcher.cancel() }
+        try await request.downloadAndInstall()
     }
 }

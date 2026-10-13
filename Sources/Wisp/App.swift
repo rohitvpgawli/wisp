@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import Combine
+import AVFoundation
 import WispCore
 import FoundationModels
 
@@ -20,6 +21,10 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     private var subscriptions = Set<AnyCancellable>()
     private var activeScreen: NSScreen?
     private var dictateItem: NSMenuItem!
+    private var notesItem: NSMenuItem!
+    private var launcherItem: NSMenuItem!
+    private var capsule: CapsuleController?
+    private var notesWidget: NotesWidgetController?
     // Panel geometry for the current screen. The window is always exactly as tall as what is drawn,
     // so the transparent area around the notch never swallows clicks meant for the app underneath.
     private var hostedKey = ""
@@ -49,8 +54,14 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         let menu = NSMenu()
         dictateItem = menu.addItem(withTitle: "Start Dictation", action: #selector(toggle), keyEquivalent: "")
         dictateItem.target = self
+        notesItem = menu.addItem(withTitle: "Start Notetaker", action: #selector(toggleNotes), keyEquivalent: "")
+        notesItem.target = self
+        menu.addItem(withTitle: "Import a Recording…", action: #selector(importRecording), keyEquivalent: "").target = self
+        launcherItem = menu.addItem(withTitle: "Hide Bottom Launcher", action: #selector(toggleLauncher), keyEquivalent: "")
+        launcherItem.target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
+        menu.addItem(withTitle: "Welcome Guide…", action: #selector(openGuide), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Quit Wisp", action: #selector(quit), keyEquivalent: "q").target = self
         // A plain, text-only menu: hide the icons macOS adds to standard items like Settings (macOS 27+).
         if #available(macOS 27, *) { menu.items.forEach { $0.preferredImageVisibility = .hidden } }
@@ -77,22 +88,40 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         model.$phase.sink { [weak self] phase in
             self?.dictateItem.title = [.preparing, .listening].contains(phase) ? "Finish Dictation" : "Start Dictation"
         }.store(in: &subscriptions)
+        model.notetaker.$state.sink { [weak self] state in
+            switch state {
+            case .recording, .starting: self?.notesItem.title = "Stop Notetaker"
+            case .transcribing, .writing, .review, .saving: self?.notesItem.title = "Show Meeting Notes"
+            default: self?.notesItem.title = "Start Notetaker"
+            }
+        }.store(in: &subscriptions)
         model.$shortcut.sink { [weak self] shortcut in
             self?.dictateItem.toolTip = "Shortcut: \(shortcut.display)"
         }.store(in: &subscriptions)
+        model.notetaker.$showLauncher.sink { [weak self] shown in
+            self?.launcherItem.title = shown ? "Hide Bottom Launcher" : "Show Bottom Launcher"
+        }.store(in: &subscriptions)
+        model.$notesShortcut.sink { [weak self] shortcut in
+            self?.notesItem.toolTip = "Shortcut: \(shortcut.display)"
+        }.store(in: &subscriptions)
         hotkeys.onPress = { [weak self] in self?.model.press() }
         hotkeys.onRelease = { [weak self] in self?.model.release() }
+        hotkeys.onNotesPress = { [weak self] in self?.model.toggleNotes() }
         // Esc ends a session and rests in the idle pill; pressed again while idle, it tucks the pill away.
         hotkeys.onCancel = { [weak self] in
             guard let model = self?.model else { return }
             if model.phase != .ready { model.cancel() } else if model.idleVisible { model.hideIdle() }
         }
         hotkeys.install()
-        model.registerShortcut = { [weak self] in self?.hotkeys.register($0) ?? false }
-        model.suspendShortcut = { [weak self] in self?.hotkeys.unregister() }
-        if !hotkeys.register(model.shortcut) {
+        model.registerShortcut = { [weak self] in self?.hotkeys.register($0, for: $1) ?? false }
+        model.suspendShortcut = { [weak self] in self?.hotkeys.unregister($0) }
+        if !hotkeys.register(model.shortcut, for: .dictate) {
             Log.app.error("Shortcut registration failed for \(self.model.shortcut.display, privacy: .public)")
             model.message = "\(model.shortcut.display) is used by another app. Choose a new shortcut in Wisp Settings."
+        }
+        if !hotkeys.register(model.notesShortcut, for: .notes) {
+            Log.app.error("Notetaker shortcut registration failed for \(self.model.notesShortcut.display, privacy: .public)")
+            model.message = "\(model.notesShortcut.display) is used by another app. Choose a new notetaker shortcut in Wisp Settings."
         }
         #if DEBUG
         // Development: `--args -WispPreview listening` shows a notch state without the microphone.
@@ -108,16 +137,30 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         #if DEBUG
         if let directory = UserDefaults.standard.string(forKey: "WispSnapshot") { snapshot(to: directory); return }
         if UserDefaults.standard.bool(forKey: "WispCleanupEval") { cleanupEval(); return }
+        if UserDefaults.standard.bool(forKey: "WispNotesEval") { notesEval(); return }
+        if let path = UserDefaults.standard.string(forKey: "WispImportEval") { importEval(path); return }
+        if let directory = UserDefaults.standard.string(forKey: "WispMixTest") { mixTest(in: directory); return }
         if let directory = UserDefaults.standard.string(forKey: "WispSnapshotPages") { snapshotPages(to: directory); return }
         if let directory = UserDefaults.standard.string(forKey: "WispSnapshotAnalytics") { snapshotAnalytics(to: directory); return }
+        if let directory = UserDefaults.standard.string(forKey: "WispSnapshotOnboarding") { snapshotOnboarding(to: directory); return }
+        if let directory = UserDefaults.standard.string(forKey: "WispSnapshotCapsule") { snapshotCapsule(to: directory); return }
         #endif
-        if !UserDefaults.standard.bool(forKey: "hasOpenedWisp") {
-            openWindow(); UserDefaults.standard.set(true, forKey: "hasOpenedWisp")
+        capsule = CapsuleController(model: model, notetaker: model.notetaker)
+        notesWidget = NotesWidgetController(notetaker: model.notetaker)
+        // Until the welcome guide is finished, every launch reopens it where it was left.
+        if !model.onboarded {
+            openWindow()
         } else {
             // Launching activates Wisp even with no window. Hand focus straight back so the shortcut targets your app.
             NSApp.hide(nil)
         }
-        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in Task { @MainActor in self?.model.cancel(); self?.model.hideIdle() } }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                self?.model.cancel(); self?.model.hideIdle()
+                // Audio stops while asleep; end the meeting cleanly so it becomes a draft.
+                if self?.model.notetaker.isRecording == true { await self?.model.notetaker.stop() }
+            }
+        }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.activeScreen = nil; self?.updatePanel() }
         }
@@ -128,7 +171,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         updatePanel()
     }
     func updatePanel() {
-        guard model.phase != .ready || model.isPreview || model.idleVisible else { hidePanel(); return }
+        guard model.phase != .ready || model.isPreview || model.idleVisible || model.notesActive else { hidePanel(); return }
         guard let screen = activeScreen ?? NSScreen.main else { return }
         attached = screen.safeAreaInsets.top > 0
         if attached, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
@@ -204,12 +247,97 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         canvas.contentView = NSHostingView(rootView: MainView(model: model))
         canvas.orderFrontRegardless()
         Task { @MainActor in
-            for tab in ["Dictionary", "Settings"] {
+            for tab in ["Home", "Dictionary", "Settings"] {
                 model.requestedTab = tab
                 try? await Task.sleep(for: .seconds(1.5))
                 guard let view = canvas.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
                 view.cacheDisplay(in: view.bounds, to: rep)
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory).appendingPathComponent("page-\(tab.lowercased()).png"))
+            }
+            NSApp.terminate(nil)
+        }
+    }
+    /// Writes a 3 s tone as "You" and a 2 s tone starting at 2 s as "Others" (16 kHz AAC, like a meeting), mixes them, and prints the result.
+    private func mixTest(in directory: String) {
+        let folder = URL(fileURLWithPath: directory)
+        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
+        func write(_ name: String, silence: Double, tone: Double, hz: Float) throws {
+            let file = try AVAudioFile(forWriting: folder.appendingPathComponent(name), settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 16_000, AVNumberOfChannelsKey: 1], commonFormat: .pcmFormatFloat32, interleaved: false)
+            let frames = AVAudioFrameCount((silence + tone) * 16_000)
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)!
+            buffer.frameLength = frames
+            for i in Int(silence * 16_000)..<Int(frames) { buffer.floatChannelData![0][i] = 0.6 * sin(Float(i) * 2 * .pi * hz / 16_000) }
+            try file.write(from: buffer)
+        }
+        Task { @MainActor in
+            do {
+                try write("You.m4a", silence: 0, tone: 3, hz: 440)
+                try write("Others.m4a", silence: 2, tone: 2, hz: 660)
+                let files = await Recording.mix(in: folder)
+                let mixed = try AVAudioFile(forReading: folder.appendingPathComponent(Recording.name))
+                let buffer = AVAudioPCMBuffer(pcmFormat: mixed.processingFormat, frameCapacity: AVAudioFrameCount(mixed.length))!
+                try mixed.read(into: buffer)
+                let samples = UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength))
+                func peak(_ from: Double, _ to: Double) -> Float { samples[Int(from * 16_000)..<min(samples.count, Int(to * 16_000))].map(abs).max() ?? 0 }
+                print("files:", files, "left:", (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [])
+                print(String(format: "length %.2fs, peak 0.5-1.5s %.2f (You only), 2.2-2.8s %.2f (both), 3.3-3.8s %.2f (Others only)", Double(mixed.length) / 16_000, peak(0.5, 1.5), peak(2.2, 2.8), peak(3.3, 3.8)))
+            } catch { print("mix test failed:", error) }
+            NSApp.terminate(nil)
+        }
+    }
+    /// Imports a recording the way the app does (in a scratch folder, so no draft is left behind), prints progress and the draft, then quits.
+    private func importEval(_ path: String) {
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("WispImportEval-\(UUID().uuidString)")
+        Notetaker.meetingsFolder = scratch
+        setvbuf(stdout, nil, _IOLBF, 0)
+        let notetaker = model.notetaker
+        var shown = -10
+        notetaker.$state.sink { state in
+            switch state {
+            case .transcribing(_, let percent) where percent >= shown + 10: shown = percent; print("transcribing \(percent)%")
+            case .starting(let message): print(message)
+            case .writing: print("writing notes…")
+            case .failed(let message): print("failed: \(message)")
+            default: break
+            }
+        }.store(in: &subscriptions)
+        Task { @MainActor in
+            let start = ContinuousClock.now
+            await notetaker.importRecording(URL(fileURLWithPath: path), languages: model.languages)
+            print("== \(ContinuousClock.now - start), languages \(model.languages)")
+            if let draft = notetaker.draft {
+                let folder = scratch.appendingPathComponent(draft.folder)
+                let sizes = draft.audio.map { name -> String in
+                    let bytes = (try? FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent(name).path)[.size] as? Int) ?? 0
+                    return "\(name) (\(String(format: "%.1f", Double(bytes) / 1_000_000)) MB)"
+                }
+                print("recorded \(draft.startedAt.formatted()) · \(Notetaker.durationLabel(draft.duration)) · attachments: \(sizes.isEmpty ? "none" : sizes.joined(separator: ", "))")
+                print("left in the session folder: \((try? FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()) ?? [])")
+                print(draft.title + "\n\n" + draft.document)
+            } else { print("(no draft)") }
+            notetaker.discard()
+            try? FileManager.default.removeItem(at: scratch)
+            NSApp.terminate(nil)
+        }
+    }
+    /// Writes notes for a sample meeting (and a long one, to exercise condensing) and prints them. Nothing is saved to Notes.
+    private func notesEval() {
+        let meeting: [MeetingNotes.Line] = [
+            .init(speaker: .me, start: 0, text: "Okay, thanks for joining. Quick sync on the mobile launch."),
+            .init(speaker: .them, start: 4, text: "Sure. So QA found two crash bugs in the checkout flow yesterday, both on older Android phones."),
+            .init(speaker: .me, start: 11, text: "Can those be fixed before Thursday?"),
+            .init(speaker: .them, start: 14, text: "Priya thinks one is a quick fix, the other needs a day. I'd say we move the launch to Friday to be safe."),
+            .init(speaker: .me, start: 22, text: "Okay, let's do Friday then. I'll tell marketing today and update the pricing page by Wednesday."),
+            .init(speaker: .them, start: 29, text: "Great. Priya will send the build to QA tomorrow morning. Also, should we keep the beta banner?"),
+            .init(speaker: .me, start: 35, text: "No, drop the beta banner for launch. Let's check in again Thursday at ten."),
+        ]
+        Task { @MainActor in
+            let transcript = MeetingNotes.transcript(MeetingNotes.merge(meeting))
+            for (name, lines) in [("short", transcript), ("long", Array(repeating: transcript, count: 14).flatMap { $0 })] {
+                let start = ContinuousClock.now
+                let notes = await NotesWriter.write(lines, locale: Locale(identifier: "en-US"))
+                print("== \(name) (\(MeetingNotes.words(lines.joined(separator: " "))) words) in \(ContinuousClock.now - start)")
+                if let notes { print(MeetingNotes.title(topic: notes.title, date: Date()) + "\n" + MeetingNotes.document(notes: notes, transcript: [])) } else { print("(no notes: model unavailable or failed)") }
             }
             NSApp.terminate(nil)
         }
@@ -267,6 +395,105 @@ typealias ViewState<Value> = SwiftUI.State<Value>
             NSApp.terminate(nil)
         }
     }
+    /// Renders the bottom launcher and the notes widget in each state off-screen over a wallpaper-like backdrop, then quits.
+    private func snapshotCapsule(to directory: String) {
+        capsule = nil; notesWidget = nil
+        let notetaker = model.notetaker
+        let hover = CapsuleHover()
+        let backdrop = LinearGradient(colors: [Color(red: 0.25, green: 0.3, blue: 0.45), Color(red: 0.55, green: 0.45, blue: 0.5)], startPoint: .top, endPoint: .bottom)
+        func canvas<V: View>(_ view: V, _ size: CGSize) -> NSWindow {
+            let window = NSWindow(contentRect: NSRect(origin: CGPoint(x: -30000, y: -30000), size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+            let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height).background(backdrop))
+            host.sizingOptions = []
+            window.contentView = host
+            window.orderFrontRegardless()
+            return window
+        }
+        let launcher = canvas(CapsuleView(hover: hover, notetaker: notetaker, model: model), CapsuleView.size)
+        let widget = canvas(NotesWidgetView(notetaker: notetaker).frame(width: NotesWidgetView.panelSize.width, height: NotesWidgetView.panelSize.height)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: NotesWidgetView.panelRadius, style: .continuous)).padding(20), CGSize(width: NotesWidgetView.panelSize.width + 40, height: NotesWidgetView.panelSize.height + 40))
+        let since = Date().addingTimeInterval(-754)
+        let heard: [MeetingNotes.Line] = [
+            .init(speaker: .me, start: 0, text: "Okay, quick sync on the mobile launch."),
+            .init(speaker: .them, start: 4, text: "QA found two crash bugs in checkout on older Android phones. Priya thinks one is quick, the other needs a day."),
+            .init(speaker: .me, start: 12, text: "Then let’s move the launch to Friday. I’ll tell marketing today."),
+        ]
+        let notes = MeetingNotes.Notes(title: "Mobile launch moves to Friday", summary: ["QA found two crash bugs in checkout on older Android phones", "Launch moves from Thursday to Friday"],
+                                       decisions: ["Launch on Friday"], actions: ["You: tell marketing today", "Priya: send the build to QA tomorrow morning"])
+        let draft = Notetaker.Draft(folder: "", startedAt: since, duration: 754, title: MeetingNotes.title(topic: notes.title, date: since),
+                                    document: MeetingNotes.document(notes: notes, transcript: MeetingNotes.transcript(MeetingNotes.merge(heard))), audio: [Recording.name])
+        typealias Case = (String, Notetaker.State, Bool, CapsuleHover.Target?, [MeetingNotes.Line], [MeetingNotes.Speaker: String], String, Notetaker.Draft?, Bool)
+        let cases: [Case] = [
+            ("0-rest", .idle, false, nil, [], [:], "", nil, false),
+            ("1-hover-dictate", .idle, true, .dictate, [], [:], "", nil, false),
+            ("2-hover-notes", .idle, true, .notes, [], [:], "", nil, false),
+            ("3-recording", .recording(since: since), false, nil, heard, [.them: "Sounds good, I’ll let Priya"], "", nil, false),
+            ("4-recording-open", .recording(since: since), true, .stop, heard, [.them: "Sounds good, I’ll let Priya"], "", nil, true),
+            ("5-writing", .writing, false, nil, heard, [:], "Title: Mobile launch moves to Friday\nSummary:\n- QA found two crash bugs in checkout\n- Launch moves", nil, true),
+            ("6-review", .review, false, nil, heard, [:], "", draft, true),
+            ("7-saved", .saved(noteID: ""), false, nil, [], [:], "", nil, true),
+            ("8-failed", .failed("Microphone access is off. Enable Wisp in System Settings → Privacy & Security → Microphone."), false, nil, [], [:], "", nil, false),
+        ]
+        Task { @MainActor in
+            for (name, state, expanded, target, lines, live, writing, draft, open) in cases {
+                notetaker.preview(state, lines: lines, live: live, writing: writing, draft: draft, expanded: open)
+                hover.preview(expanded: expanded, target: target)
+                try? await Task.sleep(for: .seconds(0.8))
+                for (window, prefix) in [(launcher, "capsule"), (widget, "widget")] {
+                    if prefix == "widget" && [.idle].contains(state) { continue }
+                    guard let view = window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+                    view.cacheDisplay(in: view.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory).appendingPathComponent("\(prefix)-\(name).png"))
+                }
+            }
+            // A recording imported from a file: progress, then its draft (one voice, so no speaker labels).
+            let recorded = heard.map { MeetingNotes.Line(speaker: .me, start: $0.start, text: $0.text) }
+            let importedDraft = Notetaker.Draft(folder: "", startedAt: since, duration: 1812, title: MeetingNotes.title(topic: notes.title, date: since),
+                                                document: MeetingNotes.document(notes: notes, transcript: MeetingNotes.transcript(MeetingNotes.merge(recorded)), notice: MeetingImport.notice(fileName: "Team sync.m4a")), audio: ["Team sync.m4a"])
+            for (name, state, lines, draft) in [("5a-transcribing", Notetaker.State.transcribing(file: "Team sync.m4a", percent: 42), recorded, nil),
+                                                ("5b-transcribing-start", .transcribing(file: "Team sync.m4a", percent: 3), [], nil),
+                                                ("6a-review-imported", .review, recorded, Optional(importedDraft))] {
+                notetaker.preview(state, lines: lines, draft: draft, expanded: true, importedFile: "Team sync.m4a")
+                hover.preview(expanded: false, target: nil)
+                try? await Task.sleep(for: .seconds(0.8))
+                for (window, prefix) in [(launcher, "capsule"), (widget, "widget")] {
+                    guard let view = window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+                    view.cacheDisplay(in: view.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory).appendingPathComponent("\(prefix)-\(name).png"))
+                }
+            }
+            // Dictating from the launcher: the pill with a stop button.
+            notetaker.preview(.idle); hover.preview(expanded: true, target: .stop)
+            model.phase = .listening; model.startedAt = Date().addingTimeInterval(-7)
+            try? await Task.sleep(for: .seconds(0.8))
+            if let view = launcher.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory).appendingPathComponent("capsule-9-dictating.png"))
+            }
+            NSApp.terminate(nil)
+        }
+    }
+    /// Renders each welcome-guide step off-screen (light and dark) with this Mac's real permission state, then quits.
+    private func snapshotOnboarding(to directory: String) {
+        let canvas = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 680), styleMask: [.borderless], backing: .buffered, defer: false)
+        canvas.orderFrontRegardless()
+        Task { @MainActor in
+            for step in OnboardingStep.allCases {
+                let host = NSHostingView(rootView: OnboardingView(model: model, step: step).frame(width: 920, height: 680))
+                host.sizingOptions = []
+                canvas.contentView = host
+                canvas.setContentSize(NSSize(width: 920, height: 680))
+                for (suffix, appearance) in [("", NSAppearance.Name.aqua), ("-dark", .darkAqua)] {
+                    canvas.appearance = NSAppearance(named: appearance)
+                    try? await Task.sleep(for: .seconds(step == .speech ? 3 : 1.2))
+                    guard let view = canvas.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+                    view.cacheDisplay(in: view.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory).appendingPathComponent("onboarding-\(step.rawValue)-\(step)\(suffix).png"))
+                }
+            }
+            NSApp.terminate(nil)
+        }
+    }
     /// Renders each notch state to PNG for visual review, then quits.
     private func snapshot(to directory: String) {
         renderingOffscreen = true
@@ -292,6 +519,14 @@ typealias ViewState<Value> = SwiftUI.State<Value>
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory).appendingPathComponent("\(name).png"))
                 print("\(name): \(Int(visibleRect().width))×\(Int(visibleRect().height))")
             }
+            // Wisp Notes recording: the compact red-waveform notch.
+            model.cancel()
+            model.notetaker.preview(.recording(since: Date()))
+            model.notetaker.levels.set(0.7, for: .them)
+            try? await Task.sleep(for: .seconds(1))
+            capture("10-notes-recording")
+            model.notetaker.preview(.idle)
+            try? await Task.sleep(for: .seconds(0.5))
             // Cleanup made visible: fillers crossed out live, then the receipt after insertion.
             model.preview(.listening)
             model.transcript = "Um, so I think, uh, we should ship the update on Friday"; model.volatileTail = " on Friday"
@@ -318,17 +553,34 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     }
     #endif
     @objc func openSettings() { model.requestedTab = "Settings"; openWindow() }
+    @objc func openGuide() {
+        UserDefaults.standard.removeObject(forKey: OnboardingView.stepKey)
+        model.onboarded = false; openWindow()
+    }
     @objc func openWindow() {
         if window == nil {
             window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 680), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
             window.title = "Wisp"; window.titlebarAppearsTransparent = true
             window.minSize = NSSize(width: 820, height: 620); window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: MainView(model: model)); window.center()
+            window.contentView = NSHostingView(rootView: RootView(model: model)); window.center()
             window.setFrameAutosaveName("WispPreferences")
         }
         NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
     }
     @objc func toggle() { model.toggle() }
-    @objc func quit() { model.cancel(); NSApp.terminate(nil) }
+    @objc func toggleNotes() { model.toggleNotes() }
+    @objc func toggleLauncher() { model.notetaker.showLauncher.toggle() }
+    @objc func importRecording() { model.chooseRecording() }
+    @objc func quit() { NSApp.terminate(nil) }
+    private var quitting = false
+    /// Every way out (menu, ⌘Q, logout, `osascript quit`): a meeting in progress becomes a draft that's waiting next launch.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !quitting else { return .terminateNow }
+        model.cancel()
+        guard model.notetaker.isBusy || model.notetaker.draft != nil else { return .terminateNow }
+        quitting = true
+        Task { await model.notetaker.prepareToQuit(); NSApp.reply(toApplicationShouldTerminate: true) }
+        return .terminateLater
+    }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { openWindow(); return true }
 }

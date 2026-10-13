@@ -11,17 +11,48 @@ import Carbon
     typealias ClipboardItems = [[(NSPasteboard.PasteboardType, Data)]]
     /// The person's clipboard while a restore is pending, and the change count of the text Wisp put there.
     private static var pendingRestore: (items: ClipboardItems, version: Int)?
+    /// True while onboarding's practice field is on screen, so Wisp may type into its own window.
+    static var allowsPracticeField = false
     static var trusted: Bool { AXIsProcessTrusted() }
     static func requestPermission() { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) }
+    /// Opens a Privacy & Security pane, e.g. "Privacy_Accessibility" or "Privacy_Microphone".
+    static func openPrivacySettings(_ pane: String) {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") { NSWorkspace.shared.open(url) }
+    }
+    /// A grant stored for an older signature shows as on in System Settings but isn't honored. Clearing it lets this build ask afresh.
+    static func resetPermission() -> Bool {
+        guard let id = Bundle.main.bundleIdentifier else { return false }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+        process.arguments = ["reset", "Accessibility", id]
+        do { try process.run(); process.waitUntilExit() } catch { return false }
+        Log.app.notice("Reset Accessibility grant: exit \(process.terminationStatus, privacy: .public)")
+        guard process.terminationStatus == 0 else { return false }
+        requestPermission()
+        return true
+    }
     static func capture() -> Destination? {
-        guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return nil }
+        let me = ProcessInfo.processInfo.processIdentifier
+        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        // Wisp's own field is pasted into without Accessibility queries, which would wait on our own main thread.
+        if app.processIdentifier == me { return allowsPracticeField ? Destination(pid: me, name: "Wisp", element: nil) : nil }
         let appElement = AXUIElementCreateApplication(app.processIdentifier)
         // Electron and Chromium only build their accessibility tree when asked; without this the focused element is nil.
         AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         var value: CFTypeRef?
         AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &value)
         let element = value.flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
+        // With nothing else in focus Finder is frontmost (the desktop, a file list); ⌘V there types nothing.
+        if app.bundleIdentifier == "com.apple.finder", !(element.map(isTextInput) ?? false) { return nil }
         return Destination(pid: app.processIdentifier, name: app.localizedName ?? "App", element: element)
+    }
+    /// A field that takes typed text: a text field or area, or anything whose value can be set.
+    private static func isTextInput(_ element: AXUIElement) -> Bool {
+        var role: CFTypeRef?
+        AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
+        if let role = role as? String, [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(where: { $0 as String == role }) { return true }
+        var settable = DarwinBoolean(false)
+        return AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable) == .success && settable.boolValue
     }
     static func insert(_ text: String, into destination: Destination?) throws {
         guard trusted else {

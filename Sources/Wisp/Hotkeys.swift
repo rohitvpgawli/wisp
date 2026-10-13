@@ -7,6 +7,7 @@ struct Shortcut: Codable, Equatable {
     var modifiers: UInt32
     var key: String
     static let standard = Shortcut(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey | optionKey), key: "Space")
+    static let notesStandard = Shortcut(keyCode: UInt32(kVK_ANSI_P), modifiers: UInt32(controlKey | optionKey), key: "P")
     private static let functionKeys: Set<Int> = [kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10, kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20]
     private static let names: [Int: String] = [kVK_Space: "Space", kVK_Return: "Return", kVK_Tab: "Tab", kVK_Delete: "Delete", kVK_LeftArrow: "←", kVK_RightArrow: "→", kVK_UpArrow: "↑", kVK_DownArrow: "↓",
         kVK_F1: "F1", kVK_F2: "F2", kVK_F3: "F3", kVK_F4: "F4", kVK_F5: "F5", kVK_F6: "F6", kVK_F7: "F7", kVK_F8: "F8", kVK_F9: "F9", kVK_F10: "F10", kVK_F11: "F11", kVK_F12: "F12", kVK_F13: "F13", kVK_F14: "F14", kVK_F15: "F15", kVK_F16: "F16", kVK_F17: "F17", kVK_F18: "F18", kVK_F19: "F19", kVK_F20: "F20"]
@@ -45,11 +46,18 @@ struct Shortcut: Codable, Equatable {
     }
 }
 
+/// Each global shortcut Wisp owns. The raw value is the Carbon hotkey id.
+enum HotkeyAction: UInt32 {
+    case dictate = 1, notes = 2
+}
+
 @MainActor final class Hotkeys {
     var onPress: (() -> Void)?
     var onRelease: (() -> Void)?
+    /// The notetaker shortcut starts or stops a meeting on press; it has no hold behavior.
+    var onNotesPress: (() -> Void)?
     var onCancel: (() -> Void)?
-    private var ref: EventHotKeyRef?
+    private var refs: [HotkeyAction: EventHotKeyRef] = [:]
     private var handler: EventHandlerRef?
     func install() {
         var events = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)), EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
@@ -57,8 +65,10 @@ struct Shortcut: Codable, Equatable {
         InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
             guard let event, let context else { return noErr }
             let pressed = GetEventKind(event) == UInt32(kEventHotKeyPressed)
+            var hotKeyID = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &hotKeyID)
             let hotkeys = Unmanaged<Hotkeys>.fromOpaque(context).takeUnretainedValue()
-            MainActor.assumeIsolated { pressed ? hotkeys.onPress?() : hotkeys.onRelease?() }
+            MainActor.assumeIsolated { hotkeys.handle(hotKeyID.id, pressed: pressed) }
             return noErr
         }, events.count, &events, context, &handler)
         NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -69,16 +79,20 @@ struct Shortcut: Codable, Equatable {
             return event
         }
     }
-    /// Replaces the active shortcut. Returns false when another app already owns the combination.
-    func register(_ shortcut: Shortcut) -> Bool {
-        unregister()
+    private func handle(_ id: UInt32, pressed: Bool) {
+        if id == HotkeyAction.notes.rawValue { if pressed { onNotesPress?() } }
+        else { pressed ? onPress?() : onRelease?() }
+    }
+    /// Replaces the shortcut for one action. Returns false when another app already owns the combination.
+    func register(_ shortcut: Shortcut, for action: HotkeyAction = .dictate) -> Bool {
+        unregister(action)
         var newRef: EventHotKeyRef?
-        let result = RegisterEventHotKey(shortcut.keyCode, shortcut.modifiers, EventHotKeyID(signature: 0x57535031, id: 1), GetApplicationEventTarget(), 0, &newRef)
-        ref = newRef
+        let result = RegisterEventHotKey(shortcut.keyCode, shortcut.modifiers, EventHotKeyID(signature: 0x57535031, id: action.rawValue), GetApplicationEventTarget(), 0, &newRef)
+        if let newRef { refs[action] = newRef }
         return result == noErr
     }
-    func unregister() {
-        if let ref { UnregisterEventHotKey(ref) }
-        ref = nil
+    func unregister(_ action: HotkeyAction = .dictate) {
+        if let ref = refs[action] { UnregisterEventHotKey(ref) }
+        refs[action] = nil
     }
 }

@@ -8,6 +8,8 @@ enum WispStyle {
     static let accent = Color(red: 0.55, green: 0.46, blue: 0.87)
     static let line = Color.primary.opacity(0.07)
     static let surface = Color(nsColor: .controlBackgroundColor)
+    /// The app icon's tile, so the sidebar matches the Dock, Finder and menu bar.
+    static let logo = Brand.logo(size: 32)
 }
 
 struct MainView: View {
@@ -20,7 +22,7 @@ struct MainView: View {
     @ViewState private var confirmClear = false
     @ViewState private var copiedEntry: UUID?
     @ViewState private var systemNotice = ""
-    static let showsLanguages = false
+    static let showsLanguages = true
     @AppStorage(DiagnosticsRecorder.defaultsKey) private var saveDiagnostics = false
     @ViewState private var launchAtLogin = SMAppService.mainApp.status == .enabled
     private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
@@ -59,8 +61,7 @@ struct MainView: View {
     var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
-                Image(systemName: "waveform").font(.system(size: 17, weight: .medium)).foregroundStyle(.white)
-                    .frame(width: 32, height: 32).background(LinearGradient(colors: [WispStyle.accent, WispStyle.accent.opacity(0.7)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 10))
+                Image(nsImage: WispStyle.logo).frame(width: 32, height: 32).accessibilityHidden(true)
                 Text("Wisp").font(.system(size: 21, weight: .semibold, design: .rounded))
             }.padding(.horizontal, 12).padding(.top, 22).padding(.bottom, 34)
             Text("WORKSPACE").font(.system(size: 9, weight: .semibold)).tracking(1.5).foregroundStyle(.tertiary).padding(.horizontal, 14).padding(.bottom, 10)
@@ -73,7 +74,12 @@ struct MainView: View {
                         if title == "History" && !model.saved.history.isEmpty { Text("\(model.saved.history.count)").font(.system(size: 10)).foregroundStyle(.tertiary) }
                     }.foregroundStyle(selection == title ? WispStyle.accent : Color.secondary)
                         .padding(.horizontal, 12).frame(height: 38)
-                        .background(selection == title ? WispStyle.accent.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                        .background {
+                            if selection == title {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(WispStyle.accent.opacity(0.13))
+                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(WispStyle.accent.opacity(0.18), lineWidth: 0.5))
+                            }
+                        }
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain).padding(.bottom, 4)
             }
@@ -89,36 +95,33 @@ struct MainView: View {
         }.padding(.horizontal, 14).frame(width: 190).background(.ultraThinMaterial)
     }
     var home: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            pageHeading("A quieter way to write.", "Speak naturally. Stay in the app you’re using.")
-            notchPreview
-            HStack(alignment: .top, spacing: 22) {
-                shortcut("Press to dictate", detail: "Speak, then pause. Wisp types it for you.", keys: model.shortcut.symbols)
-                Rectangle().fill(WispStyle.line).frame(width: 1, height: 64)
-                shortcut("Or hold to talk", detail: "Hold the same keys. Release to insert.", keys: model.shortcut.symbols)
-            }.padding(.vertical, 3)
+        VStack(alignment: .leading, spacing: 26) {
+            pageHeading(Self.greeting, "Speak naturally. Wisp types for you, or takes the notes.")
+            HomeActions(model: model, notetaker: model.notetaker)
+            HomeStats(usage: model.saved.usage ?? []) { selection = "Analytics" }
             if !microphoneAllowed || !accessibilityAllowed {
                 VStack(alignment: .leading, spacing: 13) {
-                    sectionLabel("MAKE YOURSELF AT HOME")
+                    sectionLabel("FINISH SETTING UP")
                     VStack(spacing: 0) {
-                        permissionRow("Microphone", detail: "Listen only when you start dictation.", icon: "mic", allowed: microphoneAllowed) {
-                            Task { microphoneAllowed = await AVCaptureDevice.requestAccess(for: .audio) }
+                        permissionRow("Microphone", detail: "Listen only when you start dictation or notes.", icon: "mic", allowed: microphoneAllowed) {
+                            Task { microphoneAllowed = await Permissions.requestMicrophone() }
                         }
                         Divider().padding(.leading, 52)
                         permissionRow("Type into your apps", detail: "Place your words at the cursor.", icon: "cursorarrow.rays", allowed: accessibilityAllowed) { Insertion.requestPermission() }
-                    }.background(WispStyle.surface, in: RoundedRectangle(cornerRadius: 13)).overlay(RoundedRectangle(cornerRadius: 13).stroke(WispStyle.line, lineWidth: 1))
+                    }.premiumCard()
                 }
-            } else {
-                HStack(spacing: 12) {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                    VStack(alignment: .leading, spacing: 4) { Text("You’re ready to go").font(.system(size: 13, weight: .medium)); Text("Click any text field, then hold your shortcut.").font(.system(size: 11)).foregroundStyle(.secondary) }
-                    Spacer()
-                    Button("Try dictation") { model.toggle() }.buttonStyle(SoftButtonStyle())
-                }.padding(16).background(WispStyle.surface, in: RoundedRectangle(cornerRadius: 12))
             }
-            if model.active && !model.isPreview {
-                HStack { Label(model.phase.rawValue, systemImage: "waveform"); Spacer(); Button("Finish") { model.finish() }; Button("Cancel") { model.cancel() } }.font(.system(size: 12))
+            VStack(alignment: .leading, spacing: 13) {
+                sectionLabel("SEE IT IN THE NOTCH")
+                notchPreview
             }
+        }
+    }
+    static var greeting: String {
+        switch Calendar.current.component(.hour, from: Date()) {
+        case 5..<12: return "Good morning."
+        case 12..<17: return "Good afternoon."
+        default: return "Good evening."
         }
     }
     var notchPreview: some View {
@@ -149,7 +152,7 @@ struct MainView: View {
                 Spacer(minLength: 0)
                 Button { model.preview(demo) } label: { HStack(spacing: 5) { Text("Try in notch"); Image(systemName: "arrow.up.right") }.font(.system(size: 10, weight: .medium)) }.buttonStyle(.plain).foregroundStyle(WispStyle.accent).disabled(model.active && !model.isPreview)
             }.padding(12).background(WispStyle.surface)
-        }.clipShape(RoundedRectangle(cornerRadius: 15)).overlay(RoundedRectangle(cornerRadius: 15).stroke(WispStyle.line, lineWidth: 1))
+        }.clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous)).premiumCard(radius: 18)
     }
     var previewTitle: String {
         switch demo { case .ready: return "Out of the way. Until you need it."; case .listening: return "A little space for your voice."; case .finishing: return "The finishing touch."; default: return "Your words. Your last look." }
@@ -199,7 +202,6 @@ struct MainView: View {
                         ForEach(Microphone.available()) { mic in Text(mic.name).tag(mic.id) }
                     }.labelsHidden().frame(maxWidth: 190)
                 }.padding(16)
-                // Languages are parked for now; the engine and `LanguagePicker` stay ready to bring back.
                 if Self.showsLanguages {
                     Divider()
                     HStack(alignment: .top) {
@@ -213,6 +215,12 @@ struct MainView: View {
                     settingDescription("Shortcut", "Press to dictate, or hold to talk.")
                     Spacer()
                     ShortcutRecorder(model: model)
+                }.padding(16)
+                Divider()
+                HStack {
+                    settingDescription("Notetaker shortcut", "Press to start or stop the notetaker.")
+                    Spacer()
+                    ShortcutRecorder(model: model, action: .notes)
                 }.padding(16)
                 Divider()
                 HStack {
@@ -237,6 +245,7 @@ struct MainView: View {
                 Divider()
                 settingToggle("Spoken punctuation", "Say “comma” or “new paragraph” to format text.", value: $model.commands)
             }
+            settingsGroup("NOTETAKER") { NotetakerSettings(notetaker: model.notetaker) }
             settingsGroup("PRIVACY & SYSTEM") {
                 settingToggle("Local history", "Keep your last 100 dictations. Audio is never stored.", value: $model.keepHistory)
                 Divider()
@@ -248,7 +257,15 @@ struct MainView: View {
                     Toggle("Save recordings for troubleshooting", isOn: $saveDiagnostics).labelsHidden().toggleStyle(.switch).controlSize(.small)
                 }.padding(16)
                 Divider()
-                HStack { settingDescription("Accessibility", "Allow Wisp to insert into other apps."); Spacer(); Button(accessibilityAllowed ? "Enabled" : "Enable") { Insertion.requestPermission() }.buttonStyle(SoftButtonStyle()).disabled(accessibilityAllowed) }.padding(16)
+                HStack {
+                    settingDescription("Accessibility", accessibilityAllowed ? "Allow Wisp to insert into other apps." : "Allow Wisp to insert into other apps. Already on in System Settings? Reset clears a grant left by an older copy of Wisp.")
+                    Spacer()
+                    if !accessibilityAllowed {
+                        Button("Reset") { systemNotice = Insertion.resetPermission() ? "Accessibility reset. Switch Wisp on again in System Settings." : "Couldn’t reset. Remove Wisp from the Accessibility list with −, then add it again." }
+                            .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(WispStyle.accent)
+                    }
+                    Button(accessibilityAllowed ? "Enabled" : "Enable") { Insertion.requestPermission() }.buttonStyle(SoftButtonStyle()).disabled(accessibilityAllowed)
+                }.padding(16)
                 Divider()
                 settingToggle("Launch at login", "Ready whenever you open your Mac.", value: Binding(get: { launchAtLogin }, set: setLaunchAtLogin))
             }
@@ -257,7 +274,7 @@ struct MainView: View {
         }
     }
     func settingsGroup<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) { sectionLabel(title); VStack(spacing: 0, content: content).background(WispStyle.surface, in: RoundedRectangle(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).stroke(WispStyle.line, lineWidth: 1)) }
+        VStack(alignment: .leading, spacing: 10) { sectionLabel(title); VStack(spacing: 0, content: content).premiumCard(radius: 14) }
     }
     func settingDescription(_ title: String, _ detail: String) -> some View { VStack(alignment: .leading, spacing: 4) { Text(title).font(.system(size: 12, weight: .medium)); Text(detail).font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } }
     func settingToggle(_ title: String, _ detail: String, value: Binding<Bool>) -> some View { HStack { settingDescription(title, detail); Spacer(minLength: 18); Toggle(title, isOn: value).labelsHidden().toggleStyle(.switch).controlSize(.small) }.padding(16) }
@@ -277,6 +294,100 @@ struct MainView: View {
 func pageHeading(_ title: String, _ detail: String) -> some View {
     VStack(alignment: .leading, spacing: 8) { Text(title).font(.system(size: 25, weight: .semibold)).tracking(-0.6); Text(detail).font(.system(size: 12)).foregroundStyle(.secondary) }
 }
+extension View {
+    /// The dashboard's card: continuous corners, a hairline, and a soft shadow.
+    func premiumCard(radius: CGFloat = 16) -> some View {
+        background(WispStyle.surface, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.05), radius: 12, y: 4)
+    }
+}
+
+/// The two things Wisp does, each one click away.
+struct HomeActions: View {
+    @ObservedObject var model: Model
+    @ObservedObject var notetaker: Notetaker
+    var body: some View {
+        HStack(alignment: .top, spacing: 16) {
+            card(title: "Dictate", detail: "Type with your voice in any app. Pause, and each sentence lands at your cursor.", symbol: "mic.fill",
+                 colors: [Color(red: 0.55, green: 0.46, blue: 0.87), Color(red: 0.71, green: 0.56, blue: 0.93)]) {
+                HStack(spacing: 4) { ForEach(model.shortcut.symbols, id: \.self) { Keycap(label: $0).colorScheme(.light) } }
+                Spacer()
+                Text(model.active ? "Listening…" : "Press or hold").font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.85))
+            }
+            card(title: "Wisp Notes", detail: "Talk freely in a meeting, or bring a recording. Review the summary, decisions and action items, then save to Apple Notes.", symbol: "note.text",
+                 colors: [Color(red: 0.16, green: 0.15, blue: 0.24), Color(red: 0.32, green: 0.27, blue: 0.47)]) {
+                Spacer()
+                if notetaker.state == .idle || isFailed {
+                    Button("Import recording…") { model.chooseRecording() }
+                        .buttonStyle(GhostButtonStyle(onDark: true)).help("Make notes from a voice memo or a meeting recording. You can also drop the file here.")
+                }
+                Button(notesLabel) { model.toggleNotes() }
+                    .buttonStyle(PillButtonStyle(color: notetaker.isRecording ? .red : WispStyle.accent))
+                    .disabled(notetaker.state == .writing || notetaker.state == .saving)
+            }
+            // Drop a voice memo or meeting recording on the card.
+            .dropDestination(for: URL.self) { urls, _ in
+                guard let url = urls.first(where: { MeetingImport.accepts($0.lastPathComponent) }), notetaker.canImport() else { return false }
+                model.importRecording(url); return true
+            } isTargeted: { dropTargeted = $0 }
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.white.opacity(dropTargeted ? 0.7 : 0), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])))
+        }
+    }
+    @ViewState private var dropTargeted = false
+    private var isFailed: Bool { if case .failed = notetaker.state { return true }; return false }
+    private var notesLabel: String {
+        switch notetaker.state {
+        case .recording, .starting: return "Stop notes"
+        case .writing: return "Writing…"
+        case .transcribing(_, let percent): return "Transcribing \(percent)%"
+        case .review, .saving: return "Open draft"
+        default: return "Start notes"
+        }
+    }
+    private func card<Footer: View>(title: String, detail: String, symbol: String, colors: [Color], @ViewBuilder footer: () -> Footer) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Image(systemName: symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                .frame(width: 34, height: 34).background(.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            Text(title).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+            Text(detail).font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.8)).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 6)
+            HStack(spacing: 8, content: footer)
+        }
+        .padding(18).frame(maxWidth: .infinity, minHeight: 186, alignment: .topLeading)
+        .background(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.white.opacity(0.15), lineWidth: 0.5))
+        .shadow(color: colors[0].opacity(0.25), radius: 14, y: 6)
+    }
+}
+
+/// Today at a glance; tapping it opens Analytics.
+struct HomeStats: View {
+    let usage: [DayUsage]
+    let open: () -> Void
+    var body: some View {
+        let today = Usage.summary(usage, lastDays: 1), week = Usage.summary(usage, lastDays: 7)
+        Button(action: open) {
+            HStack(spacing: 0) {
+                stat("Words today", "\(today.words)")
+                Divider().frame(height: 34)
+                stat("Saved this week", AnalyticsView.duration(week.secondsSaved))
+                Divider().frame(height: 34)
+                stat("Day streak", "\(Usage.streak(usage))")
+                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary).padding(.trailing, 16)
+            }
+            .padding(.vertical, 14).premiumCard().contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help("Open Analytics")
+    }
+    private func stat(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(value).font(.system(size: 20, weight: .semibold, design: .rounded)).monospacedDigit()
+            Text(label).font(.system(size: 10.5)).foregroundStyle(.secondary)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 18)
+    }
+}
+
 func sectionLabel(_ text: String) -> some View { Text(text).font(.system(size: 9, weight: .semibold)).tracking(1.3).foregroundStyle(.tertiary) }
 struct SoftButtonStyle: ButtonStyle {
     var prominent = false
@@ -350,28 +461,73 @@ struct LibraryView: View {
     }
 }
 
+/// The launcher and meeting-notes preferences. Its own view so it follows the notetaker's changes.
+struct NotetakerSettings: View {
+    @ObservedObject var notetaker: Notetaker
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Launcher at the bottom of the screen").font(.system(size: 12, weight: .medium))
+                Text("Hover the small line to dictate or start the notetaker.").font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 18)
+            Toggle("Launcher", isOn: $notetaker.showLauncher).labelsHidden().toggleStyle(.switch).controlSize(.small)
+        }.padding(16)
+        Divider()
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Record the other side").font(.system(size: 12, weight: .medium))
+                Text("Includes other apps’ sound, like your meeting app, labeled “Others”. macOS asks once.").font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 18)
+            Toggle("Record the other side", isOn: $notetaker.recordOthers).labelsHidden().toggleStyle(.switch).controlSize(.small)
+        }.padding(16)
+        Divider()
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Attach the recording").font(.system(size: 12, weight: .medium))
+                Text("Adds the meeting audio to the note, so you can check what was said. Kept on this Mac until you save or discard.").font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 18)
+            Toggle("Attach the recording", isOn: $notetaker.keepRecording).labelsHidden().toggleStyle(.switch).controlSize(.small)
+        }.padding(16)
+        Divider()
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Apple Notes folder").font(.system(size: 12, weight: .medium))
+                Text("When a meeting ends, review and correct the notes in the widget, then save. Each note has a summary, decisions, action items and the transcript.").font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 18)
+            TextField("Wisp", text: $notetaker.folder).textFieldStyle(.roundedBorder).frame(width: 150)
+        }.padding(16)
+    }
+}
+
 /// Click, then press the new combination. Esc cancels.
 struct ShortcutRecorder: View {
     @ObservedObject var model: Model
+    var action: HotkeyAction = .dictate
     @ViewState private var recording = false
     @ViewState private var problem = ""
     @ViewState private var monitor: Any?
+    private var current: Shortcut { model.shortcut(for: action) }
+    private var fallback: Shortcut { action == .dictate ? .standard : .notesStandard }
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
             HStack(spacing: 8) {
                 Button(action: { recording ? stop() : start() }) {
                     HStack(spacing: 3) {
                         if recording { Text("Type shortcut…").font(.system(size: 11)).foregroundStyle(WispStyle.accent).padding(.horizontal, 6) }
-                        else { ForEach(model.shortcut.symbols, id: \.self) { Keycap(label: $0) } }
+                        else { ForEach(current.symbols, id: \.self) { Keycap(label: $0) } }
                     }.frame(minWidth: 110, minHeight: 28)
                         .background(recording ? WispStyle.accent.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 7))
                         .overlay(RoundedRectangle(cornerRadius: 7).stroke(recording ? WispStyle.accent : WispStyle.line, lineWidth: 1))
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain).help(recording ? "Press Esc to cancel" : "Click to record a new shortcut")
-                    .accessibilityLabel(recording ? "Recording shortcut. Press Esc to cancel." : "Shortcut \(model.shortcut.display). Click to change.")
-                if model.shortcut != .standard && !recording {
-                    Button { problem = model.setShortcut(.standard) ?? "" } label: { Image(systemName: "arrow.counterclockwise") }
-                        .buttonStyle(.plain).foregroundStyle(.secondary).help("Reset to \(Shortcut.standard.display)")
+                    .accessibilityLabel(recording ? "Recording shortcut. Press Esc to cancel." : "Shortcut \(current.display). Click to change.")
+                if current != fallback && !recording {
+                    Button { problem = model.setShortcut(fallback, for: action) ?? "" } label: { Image(systemName: "arrow.counterclockwise") }
+                        .buttonStyle(.plain).foregroundStyle(.secondary).help("Reset to \(fallback.display)")
                 }
             }
             if !problem.isEmpty { Text(problem).font(.system(size: 10)).foregroundStyle(.orange).multilineTextAlignment(.trailing).frame(maxWidth: 240, alignment: .trailing) }
@@ -381,18 +537,18 @@ struct ShortcutRecorder: View {
     func start() {
         problem = ""; recording = true
         // Release the current shortcut so pressing it again can be recorded.
-        model.suspendShortcut?()
+        model.suspendShortcut?(action)
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if event.keyCode == 53 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .function, .numericPad]).isEmpty {
                 stop(); return nil
             }
-            problem = model.setShortcut(Shortcut(event: event)) ?? ""
+            problem = model.setShortcut(Shortcut(event: event), for: action) ?? ""
             finishRecording()
             return nil
         }
     }
     func stop() {
-        _ = model.registerShortcut?(model.shortcut)
+        _ = model.registerShortcut?(current, action)
         finishRecording()
     }
     private func finishRecording() {

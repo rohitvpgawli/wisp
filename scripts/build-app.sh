@@ -18,6 +18,7 @@ APP="$PWD/dist/Wisp.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Wisp"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"   # regenerate with scripts/make-icon.sh
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -26,6 +27,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleIdentifier</key><string>studio.wisp.mac</string>
 <key>CFBundleName</key><string>Wisp</string>
 <key>CFBundleDisplayName</key><string>Wisp</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$VERSION</string>
 <key>CFBundleVersion</key><string>$BUILD</string>
@@ -34,6 +36,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>LSUIElement</key><true/>
 <key>NSHumanReadableCopyright</key><string>© $(date +%Y) Wisp</string>
 <key>NSMicrophoneUsageDescription</key><string>Wisp uses your microphone only when you start dictation. Speech is transcribed on this Mac.</string>
+<key>NSAudioCaptureUsageDescription</key><string>Wisp’s notetaker transcribes the other side of your meeting on this Mac. The recording stays on this Mac unless you attach it to your note.</string>
+<key>NSAppleEventsUsageDescription</key><string>Wisp saves your meeting notes to Apple Notes.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Wisp turns your speech into text using Apple’s on-device speech model.</string>
 </dict></plist>
 PLIST

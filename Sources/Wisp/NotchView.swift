@@ -98,6 +98,25 @@ struct NotchHeader: View {
     }
 }
 
+/// The notch while Wisp Notes records: a red waveform, live with the meeting's voices. No text, no timer, no buttons;
+/// the notes widget has the transcript and the controls.
+struct NotesNotchHeader: View {
+    @ObservedObject var levels: MeetingLevels
+    let cameraWidth: CGFloat
+    let height: CGFloat
+    private let red = Color(red: 1, green: 0.38, blue: 0.45)
+    var body: some View {
+        HStack(spacing: 0) {
+            Image(systemName: "waveform").font(.system(size: 11, weight: .semibold)).foregroundStyle(red)
+                .frame(maxWidth: .infinity, minHeight: height)
+            Color.clear.frame(width: cameraWidth, height: height)
+            VoiceWave(level: max(levels.values[.me] ?? 0, levels.values[.them] ?? 0), color: red).scaleEffect(0.8)
+                .frame(maxWidth: .infinity, minHeight: height)
+        }
+        .accessibilityElement().accessibilityLabel("Wisp Notes is recording")
+    }
+}
+
 struct HUDView: View {
     // Layout metrics shared by the view and the window sizing so both always agree.
     static let inset: CGFloat = 22
@@ -179,6 +198,9 @@ struct HUDView: View {
         let compact = Self.isCompact(model)
         let shape = Self.layoutWidth(for: model, full: width, camera: cameraWidth, attached: attached)
         VStack(spacing: 0) {
+            if model.notesActive && model.phase == .ready {
+                NotesNotchHeader(levels: model.notetaker.levels, cameraWidth: Self.gap(camera: cameraWidth, attached: attached, compact: compact), height: headerHeight)
+            } else {
             NotchHeader(phase: model.phase, level: model.audioLevel, startedAt: model.startedAt, preview: model.isPreview,
                         cameraWidth: Self.gap(camera: cameraWidth, attached: attached, compact: compact), height: headerHeight,
                         shortcut: model.shortcut.display, inserted: model.justInserted, removed: model.justRemoved, expand: {
@@ -186,6 +208,7 @@ struct HUDView: View {
             }, stop: {
                 if model.phase == .listening { model.finish() } else if model.phase == .ready { model.begin() } else { model.expanded.toggle() }
             })
+            }
             if model.showsBody {
                 Group {
                     if Self.isLive(model) { live } else { actions }

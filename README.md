@@ -75,4 +75,4 @@ log stream --predicate 'subsystem == "studio.wisp.mac"'
 
 ## Status
 
-Development alpha. A posted paste is not proof an editor accepted the text, so compatibility needs live testing across apps (Notes, Chrome/Gmail/Docs, Slack, Discord, VS Code, Terminal). English only; no AI rewriting, voice editing, or context awareness yet.
+Development alpha. A posted paste is not proof an editor accepted the text, so compatibility needs live testing across apps (Notes, Chrome/Gmail/Docs, Slack, Discord, VS Code, Terminal). Up to two languages can be chosen in Settings, but only English has been evaluated; no AI rewriting, voice editing, or context awareness yet. The go-live checklist is in [docs/go-live-checklist.md](docs/go-live-checklist.md).
