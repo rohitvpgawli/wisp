@@ -2,6 +2,7 @@
 # Builds dist/Wisp.app.
 #   SIGN_IDENTITY  codesigning identity (default: first "Developer ID Application", then "Apple Development",
 #                  then the self-signed "Wisp Local Signing" certificate, else ad hoc)
+#   SUPPORT_EMAIL  address Send Feedback writes to (required by release.sh; empty for local builds)
 #   VERSION        marketing version (default 0.2.0)   BUILD  build number (default: git commit count)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -34,6 +35,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
 <key>LSUIElement</key><true/>
+<key>WispSupportEmail</key><string>${SUPPORT_EMAIL:-}</string>
 <key>NSHumanReadableCopyright</key><string>© $(date +%Y) Wisp</string>
 <key>NSMicrophoneUsageDescription</key><string>Wisp uses your microphone only when you start dictation. Speech is transcribed on this Mac.</string>
 <key>NSAudioCaptureUsageDescription</key><string>Wisp’s notetaker transcribes the other side of your meeting on this Mac. The recording stays on this Mac unless you attach it to your note.</string>

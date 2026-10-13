@@ -5,9 +5,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${SIGN_IDENTITY:?Set SIGN_IDENTITY to your Developer ID Application identity}"
+: "${SUPPORT_EMAIL:?Set SUPPORT_EMAIL to the address Send Feedback writes to}"
 case "$SIGN_IDENTITY" in "Developer ID Application"*) ;; *) echo "Release builds need a Developer ID Application identity." >&2; exit 1;; esac
 VERSION="${VERSION:-0.2.0}"
-export SIGN_IDENTITY VERSION
+export SIGN_IDENTITY VERSION SUPPORT_EMAIL
 ./scripts/test-core.sh
 ./scripts/build-app.sh
 APP=dist/Wisp.app

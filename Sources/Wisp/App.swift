@@ -48,6 +48,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
             return
         }
         NSApp.setActivationPolicy(.accessory)
+        Support.shared.start()
         Log.app.notice("Launched \(Bundle.main.bundlePath, privacy: .public); Accessibility trusted: \(Insertion.trusted, privacy: .public)")
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Wisp")
@@ -62,6 +63,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         menu.addItem(.separator())
         menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
         menu.addItem(withTitle: "Welcome Guide…", action: #selector(openGuide), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Send Feedback…", action: #selector(sendFeedback), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Quit Wisp", action: #selector(quit), keyEquivalent: "q").target = self
         // A plain, text-only menu: hide the icons macOS adds to standard items like Settings (macOS 27+).
         if #available(macOS 27, *) { menu.items.forEach { $0.preferredImageVisibility = .hidden } }
@@ -243,7 +245,9 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     private func snapshotPages(to directory: String) {
         model.persistenceDisabled = true
         model.languages = ["en-US", "hi-IN"]
-        let canvas = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 680), styleMask: [.borderless], backing: .buffered, defer: false)
+        // -WispSnapshotHeight renders taller pages, e.g. all of Settings.
+        let height = UserDefaults.standard.double(forKey: "WispSnapshotHeight")
+        let canvas = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: height > 0 ? height : 680), styleMask: [.borderless], backing: .buffered, defer: false)
         canvas.contentView = NSHostingView(rootView: MainView(model: model))
         canvas.orderFrontRegardless()
         Task { @MainActor in
@@ -553,6 +557,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     }
     #endif
     @objc func openSettings() { model.requestedTab = "Settings"; openWindow() }
+    @objc func sendFeedback() { Support.sendFeedback(model) }
     @objc func openGuide() {
         UserDefaults.standard.removeObject(forKey: OnboardingView.stepKey)
         model.onboarded = false; openWindow()

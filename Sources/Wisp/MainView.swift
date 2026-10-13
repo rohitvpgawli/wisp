@@ -24,6 +24,7 @@ struct MainView: View {
     @ViewState private var systemNotice = ""
     static let showsLanguages = true
     @AppStorage(DiagnosticsRecorder.defaultsKey) private var saveDiagnostics = false
+    @AppStorage(Support.crashReportsKey) private var keepCrashReports = false
     @ViewState private var launchAtLogin = SMAppService.mainApp.status == .enabled
     private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
     private let tabs = [("Home", "square.grid.2x2"), ("Analytics", "chart.bar.xaxis"), ("History", "clock.arrow.circlepath"), ("Dictionary", "character.book.closed"), ("Snippets", "text.quote"), ("Settings", "slider.horizontal.3")]
@@ -259,6 +260,15 @@ struct MainView: View {
                     Button("Show") { NSWorkspace.shared.open(DiagnosticsRecorder.folder) }.buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(WispStyle.accent)
                         .disabled(!FileManager.default.fileExists(atPath: DiagnosticsRecorder.folder.path))
                     Toggle("Save recordings for troubleshooting", isOn: $saveDiagnostics).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                }.padding(16)
+                Divider()
+                settingToggle("Keep crash reports", "If Wisp crashes, keep Apple’s report on this Mac so you can attach it with Send Feedback. Technical details only, never your words or audio. Nothing is sent automatically.",
+                              value: Binding(get: { keepCrashReports }, set: { keepCrashReports = $0; if !$0 { Support.deleteReports() } }))
+                Divider()
+                HStack {
+                    settingDescription("Feedback", "Opens an email to us with your Wisp and macOS versions and settings. No dictated text or audio.")
+                    Spacer()
+                    Button("Send Feedback…") { Support.sendFeedback(model) }.buttonStyle(SoftButtonStyle())
                 }.padding(16)
                 Divider()
                 HStack {
