@@ -415,20 +415,20 @@ struct SavedState: Codable {
         guard !piece.isEmpty else { return }
         await Insertion.waitForModifierRelease()
         guard token == session else { throw CancellationError() }
-        let before = Insertion.fieldLength()
+        let before = Insertion.fieldState()
         do { try Insertion.insert(piece, into: target) }
         catch {
             Log.insertion.error("Insertion refused: \(error.localizedDescription, privacy: .public)")
             transcript = text; volatileTail = ""
             throw error
         }
-        // A paste the field provably didn't take, or one Wisp can't check while secure input may be blocking it, is kept to copy.
-        let landed = await Insertion.landed(before: before)
-        guard token == session else { throw CancellationError() }
-        if landed == false || (landed == nil && Insertion.secureInputOn) {
-            Log.insertion.error("Paste not confirmed in \(target.name, privacy: .public) (landed: \(String(describing: landed), privacy: .public), secure input: \(Insertion.secureInputOn, privacy: .public))")
-            keepForCopy(text, why: Insertion.secureInputOn ? .secureInput : .notLanded, spoken: spoken, session: session); return
+        // A paste the field provably didn't take is kept to copy. Secure Keyboard Entry was tested and doesn't block it.
+        guard await Insertion.landed(before: before) != false else {
+            guard token == session else { throw CancellationError() }
+            Log.insertion.error("Paste didn't land in \(target.name, privacy: .public)")
+            keepForCopy(text, why: .notLanded, spoken: spoken, session: session); return
         }
+        guard token == session else { throw CancellationError() }
         lastInserted = (piece, target)
         sentencesInserted += 1
         let marks = Receipt.marks(said: Segmenting.tidy(said), inserted: piece.trimmingCharacters(in: .whitespaces))
@@ -612,14 +612,13 @@ struct SavedState: Codable {
     }
     /// Why a sentence couldn't be typed. Each keeps the words for Copy and says so in plain language.
     enum NotTyped {
-        case noField, noAccessibility, notLanded, secureInput
+        case noField, noAccessibility, notLanded
         /// Shown while listening continues.
         var note: String {
             switch self {
             case .noField: return "No text field in focus. Wisp will keep this for you to copy."
             case .noAccessibility: return "Accessibility is off, so Wisp can’t type. It’ll keep your words to copy."
             case .notLanded: return "That sentence didn’t land. Wisp kept it for you to copy."
-            case .secureInput: return "Secure keyboard entry is on, so Wisp kept this for you to copy."
             }
         }
         /// Shown under the text when the session ends.
@@ -628,7 +627,6 @@ struct SavedState: Codable {
             case .noField: return "No text field was in focus, so there was nowhere to type. Copy your text below."
             case .noAccessibility: return "Turn on Wisp in System Settings → Privacy & Security → Accessibility so it can type. Copy your text below."
             case .notLanded: return "The app didn’t take the text. Copy it below and paste it yourself."
-            case .secureInput: return "Secure keyboard entry is on (Terminal or a password manager), which can block typing. Copy your text below."
             }
         }
     }
@@ -679,13 +677,13 @@ struct SavedState: Codable {
         await Insertion.waitForModifierRelease()
         guard token == session else { return }
         do {
-            let before = Insertion.fieldLength()
+            let before = Insertion.fieldState()
             try Insertion.insert(transcript, into: destination)
             let landed = await Insertion.landed(before: before)
             guard token == session else { return }
-            if landed == false || (landed == nil && Insertion.secureInputOn) {
-                Log.insertion.error("Paste not confirmed (landed: \(String(describing: landed), privacy: .public))")
-                phase = .review; message = (Insertion.secureInputOn ? NotTyped.secureInput : .notLanded).summary
+            if landed == false {
+                Log.insertion.error("Paste didn't land")
+                phase = .review; message = NotTyped.notLanded.summary
                 return
             }
             phase = .delivered; message = ""

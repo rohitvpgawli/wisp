@@ -39,6 +39,10 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     private var renderingOffscreen = false
     #endif
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if DEBUG
+        // Runs beside the person's own Wisp, so it comes before the one-copy check.
+        if let report = UserDefaults.standard.string(forKey: "WispPasteTest") { NSApp.setActivationPolicy(.accessory); Task { await PasteTest.run(report: report) }; return }
+        #endif
         // A second copy would fail to register the shortcut and confuse permissions. Hand off to the running one.
         let me = ProcessInfo.processInfo.processIdentifier
         if let bundleID = Bundle.main.bundleIdentifier,

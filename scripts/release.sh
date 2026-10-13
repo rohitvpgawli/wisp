@@ -5,13 +5,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${SIGN_IDENTITY:?Set SIGN_IDENTITY to your Developer ID Application identity}"
-: "${SUPPORT_EMAIL:?Set SUPPORT_EMAIL to the address Send Feedback writes to}"
 case "$SIGN_IDENTITY" in "Developer ID Application"*) ;; *) echo "Release builds need a Developer ID Application identity." >&2; exit 1;; esac
 VERSION="${VERSION:-0.2.0}"
 # A release must map to a commit, so customer reports can be traced to the exact code.
 if [ -n "$(git status --porcelain)" ]; then echo "Commit your changes before releasing." >&2; exit 1; fi
 if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then echo "v$VERSION is already tagged. Set a new VERSION." >&2; exit 1; fi
-export SIGN_IDENTITY VERSION SUPPORT_EMAIL
+export SIGN_IDENTITY VERSION
 ./scripts/test-core.sh
 ./scripts/build-app.sh
 APP=dist/Wisp.app

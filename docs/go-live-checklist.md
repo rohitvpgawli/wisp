@@ -25,8 +25,26 @@ Expands the go-live gate in [CLAUDE.md](../CLAUDE.md). Status reflects the repo 
 | Secure fields refused | Done | `Insertion.verify` refuses secure fields. |
 | Clipboard restored | Done | Restored after 1.5 s; `pendingRestore` keeps the original across back-to-back pastes. Test with an image on the clipboard. |
 | Insertion after switching apps mid-sentence | Done | `verify` refuses a provably different field. |
-| Never a false "Inserted" | Partial | Each paste is confirmed by the focused field's length (`Insertion.landed`). Not taken, Accessibility off, no text field in focus (Finder), or secure keyboard entry on: the sentence is kept and the session ends in the notch with *Copy text*. Fields that don't report their text can't be checked and count as landed. Check in the matrix below that Electron and web editors never show a false "didn't land". |
+| Never a false "Inserted" | Done | Each paste is confirmed by the focused field's length and selection (`Insertion.landed`). Not taken, Accessibility off, or no text field in focus (Finder): the sentence is kept and the session ends in the notch with *Copy text*. `-WispPasteTest` on 2026-10-13: 10 of 10 verdicts correct (table below). Only ChatGPT's app can't be checked; it counts as landed, which was true in every run. |
+| Secure Keyboard Entry | Done | Tested: it doesn't block Wisp's paste (Terminal with it on took the text), and Terminal holds secure input only while frontmost. No special handling needed. |
 | Copy fallback when paste is blocked | Done | Automatic: see the row above. Copy-only mode remains as a setting. |
+
+### Paste check results (`-WispPasteTest`, 2026-10-13)
+
+| App | Field reported | Paste check said | Truth |
+|---|---|---|---|
+| TextEdit | AXTextArea | landed | landed |
+| TextEdit, same-length replacement of a selection | AXTextArea | landed (via the cursor move) | landed |
+| Safari textarea | AXTextArea | landed | landed |
+| Safari contenteditable | AXTextArea | landed | landed |
+| Cursor editor | AXTextArea | landed | landed |
+| Claude (focus on a menu button) | AXPopUpButton | didn't land → Copy | didn't land |
+| ChatGPT | none | can't tell → counted as landed | landed |
+| Terminal | AXTextArea | landed | landed |
+| Terminal with Secure Keyboard Entry | AXTextArea | landed | landed |
+| TextEdit while Terminal has Secure Keyboard Entry | AXTextArea | landed | landed |
+
+Still to do by hand with real dictation: Claude and ChatGPT with the prompt focused, Slack, Chrome (Gmail, Google Docs), Notes, iTerm2.
 
 ### Insertion matrix (fill in on a signed build)
 
@@ -88,14 +106,14 @@ For each app: dictate two sentences hands-free into the main text field. Pass = 
 
 | Item | Status | Evidence / next step |
 |---|---|---|
-| Pricing model | Decided | $9 one-time. Landing-page math updated in [landing-page.md](landing-page.md); re-check bump, upsell and team-pack prices against $9. |
-| License keys and activation | Held | Plan: offline Ed25519-signed keys issued by the merchant of record and verified on the Mac, so no activation server and no network for licensing. |
+| Pricing model | Decided | $9 one-time. No add-ons, bumps or upsells for now. |
+| License keys and activation | Held | Needed so a bought installer can't simply be shared. Plan: offline Ed25519-signed keys issued at checkout and verified on the Mac, so no activation server and no network for licensing. |
 | Checkout and payments | Missing | Pick a merchant of record (e.g. Paddle, Lemon Squeezy, Gumroad). |
 | Trial | Held | Plan: time-limited (e.g. 7 days), enforced locally. |
 | Refund policy | Missing | Write it before launch. |
 | Terms of service and EULA | Missing | Needed at checkout. |
 | Privacy policy | Missing | BetterWispr publishes one at `/privacy`. Wisp needs one that matches section 6. |
-| Support contact | Partial | *Send Feedback…* (menu bar and Settings) opens a Mail draft with versions, permissions and settings, plus kept crash reports. Needs the address: `SUPPORT_EMAIL` at build time (`release.sh` requires it). A support page is still missing. |
+| Support contact | Done | support@trillium.one: *Send Feedback…* (menu bar and Settings) and the website's footer, terms and privacy pages. |
 | Landing page and download page | Missing | Lead with live insertion and "nothing leaves your Mac". |
 
 ## 6. Privacy claims and telemetry (keep claims true)

@@ -122,30 +122,40 @@ import Carbon
         AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
         return subrole as? String == kAXSecureTextFieldSubrole as String
     }
-    /// The focused field's length before a paste, so `landed` can tell whether the text arrived.
-    /// Nil when the field doesn't report its text (many web and Electron editors), which means "can't tell".
-    static func fieldLength() -> Int? {
-        guard let element = capture()?.element else { return nil }
-        var count: CFTypeRef?
-        if AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &count) == .success, let count = count as? Int { return count }
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value) == .success, let text = value as? String else { return nil }
-        return (text as NSString).length
+    /// The focused field's length and selection, so `landed` can tell whether a paste arrived. A paste always moves the
+    /// cursor, so the selection catches one that replaced a selection of the same length (seen in TextEdit).
+    /// Nil when the field doesn't report its text (ChatGPT's prompt reported no focused element), which means "can't tell".
+    struct FieldState: Equatable { let length: Int; let selection: CFRange?
+        static func == (a: FieldState, b: FieldState) -> Bool {
+            a.length == b.length && a.selection?.location == b.selection?.location && a.selection?.length == b.selection?.length
+        }
     }
-    /// Whether a paste visibly arrived: the focused field's length changed within `timeout`. Nil when it can't be checked.
+    static func fieldState() -> FieldState? {
+        guard let element = capture()?.element else { return nil }
+        var count: CFTypeRef?, length: Int?
+        if AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &count) == .success, let count = count as? Int { length = count }
+        else {
+            var value: CFTypeRef?
+            if AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value) == .success, let text = value as? String { length = (text as NSString).length }
+        }
+        guard let length else { return nil }
+        var range: CFTypeRef?, selection = CFRange()
+        let hasSelection = AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &range) == .success && range.map { CFGetTypeID($0) == AXValueGetTypeID() && AXValueGetValue($0 as! AXValue, .cfRange, &selection) } == true
+        return FieldState(length: length, selection: hasSelection ? selection : nil)
+    }
+    /// Whether a paste visibly arrived: the field's length or selection changed within `timeout`. Nil when it can't be checked.
     /// A paste is handled asynchronously by the target app, so this polls briefly instead of reading once.
-    static func landed(before: Int?, timeout: Duration = .milliseconds(800)) async -> Bool? {
+    /// Checked across apps with `-WispPasteTest` (docs/go-live-checklist.md, section 2).
+    static func landed(before: FieldState?, timeout: Duration = .milliseconds(800)) async -> Bool? {
         guard let before else { return nil }
         let clock = ContinuousClock(), deadline = clock.now + timeout
         while clock.now < deadline {
             try? await Task.sleep(for: .milliseconds(50))
-            guard let now = fieldLength() else { return nil }
+            guard let now = fieldState() else { return nil }
             if now != before { return true }
         }
         return false
     }
-    /// Another app (Terminal's Secure Keyboard Entry, a password prompt) is holding secure input, which can block typing.
-    static var secureInputOn: Bool { IsSecureEventInputEnabled() }
     /// Shortcut keys may still be held after Space is released; a paste sent then would arrive as ⌃⌥⌘V.
     static func waitForModifierRelease() async {
         let held: CGEventFlags = [.maskControl, .maskAlternate, .maskCommand, .maskShift]
