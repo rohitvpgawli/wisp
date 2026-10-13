@@ -8,6 +8,9 @@ cd "$(dirname "$0")/.."
 : "${SUPPORT_EMAIL:?Set SUPPORT_EMAIL to the address Send Feedback writes to}"
 case "$SIGN_IDENTITY" in "Developer ID Application"*) ;; *) echo "Release builds need a Developer ID Application identity." >&2; exit 1;; esac
 VERSION="${VERSION:-0.2.0}"
+# A release must map to a commit, so customer reports can be traced to the exact code.
+if [ -n "$(git status --porcelain)" ]; then echo "Commit your changes before releasing." >&2; exit 1; fi
+if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then echo "v$VERSION is already tagged. Set a new VERSION." >&2; exit 1; fi
 export SIGN_IDENTITY VERSION SUPPORT_EMAIL
 ./scripts/test-core.sh
 ./scripts/build-app.sh
@@ -22,4 +25,5 @@ xcrun stapler staple "$APP"
 rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"
 spctl --assess --type execute --verbose "$APP"
-echo "Release ready: $ZIP"
+git tag -a "v$VERSION" -m "Wisp $VERSION"
+echo "Release ready: $ZIP (tagged v$VERSION; push with: git push origin v$VERSION)"

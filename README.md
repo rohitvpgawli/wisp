@@ -55,7 +55,8 @@ Compiles the `WispCore` sources with `scripts/test-core.swift` and runs its beha
 - Paste-based insertion that works in native, Chrome and Electron apps; refuses password fields and won't type if you switched apps mid-sentence. Your clipboard is restored afterwards.
 - Configurable global shortcut, with combinations that would break other apps (⌘S, Spotlight) refused.
 - **Evals**: read the scripts in `evals/scripts.json` with recordings on, then `scripts/eval.py` scores what Apple heard and what Wisp typed.
-- **Cleanup**: fillers and stutters are removed and numbers formatted by simple, instant rules that never change your meaning. After each sentence the notch shows what changed: removed words crossed out, replacements (formatted numbers, corrected names) in purple. An experimental switch uses Apple's on-device AI to resolve self-corrections ("Friday, no wait, Thursday").
+- **Cleanup** (None / Standard / Smart): Standard removes fillers and stutters and formats numbers by simple, instant rules that never change your meaning. After each sentence the notch shows what changed: removed words crossed out, replacements (formatted numbers, corrected names) in purple. None keeps your exact words; Smart also uses Apple's on-device AI to resolve self-corrections ("Friday, no wait, Thursday").
+- **Nothing lost**: if a sentence can't be typed (no text field in focus, Accessibility off, or the app didn't take it), Wisp keeps it and shows it in the notch with *Copy text* instead of saying "Inserted".
 - **"Scratch that"** removes the sentence Wisp just typed, only after confirming the text is exactly what it inserted.
 - **Speaks tech out of the box**: about 270 built-in names and acronyms (GitHub, Kubernetes, Next.js, OAuth, CI/CD…) are spelled right, "get status" becomes "git status", and everyday words like slack or react are left alone.
 - **Your own words**: add names and terms in the Dictionary; near-miss spellings snap to them ("Kubernetis" → "Kubernetes").
@@ -65,7 +66,7 @@ Compiles the `WispCore` sources with `scripts/test-core.swift` and runs its beha
 
 ## Privacy
 
-History, dictionary, snippets and the daily counts behind Analytics (numbers only, no text) are stored as local JSON at `~/Library/Application Support/Wisp/state.json`. Audio is processed in memory and discarded. The one exception is **Save recordings for troubleshooting** (off by default): it keeps each session's audio, exactly as the recognizer heard it, plus a log of recognizer events in `~/Library/Application Support/Wisp/Diagnostics`, limited to the last 20 sessions. Wisp has no telemetry and no network code; Apple manages speech model downloads.
+History, dictionary, snippets and the daily counts behind Analytics (numbers only, no text) are stored as local JSON at `~/Library/Application Support/Wisp/state.json`. Audio is processed in memory and discarded. The one exception is **Save recordings for troubleshooting** (off by default): it keeps each session's audio, exactly as the recognizer heard it, plus a log of recognizer events in `~/Library/Application Support/Wisp/Diagnostics`, limited to the last 20 sessions. Crash reports are kept only if you turn on *Keep crash reports*, stay on your Mac, and are attached only when you choose *Send Feedback…*, which opens an email you send yourself. Wisp has no telemetry and no network code; Apple manages speech model downloads.
 
 ## Diagnostics
 

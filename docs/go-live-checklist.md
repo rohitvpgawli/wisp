@@ -1,6 +1,6 @@
 # Wisp go-live and sellability checklist
 
-Expands the go-live gate in [CLAUDE.md](../CLAUDE.md). Status reflects the repo as of 2026-10-09:
+Expands the go-live gate in [CLAUDE.md](../CLAUDE.md). Status reflects the repo as of 2026-10-13 (branch `go-live`). Wisp launches as one product at **$9 one-time**: dictation and meeting notes together, no beta label.
 **Done** = in place and verified, **Partial** = exists but unproven or incomplete, **Missing** = not started.
 
 ## 1. Dictation quality (the gate: no lost words)
@@ -9,12 +9,12 @@ Expands the go-live gate in [CLAUDE.md](../CLAUDE.md). Status reflects the repo 
 |---|---|---|
 | Recognition accuracy | Partial | [evals/report.md](../evals/report.md): 83% recognition, 82% output, 1 of 22 exact matches. Re-run with more sessions and track exact-match rate. |
 | No lost words | Partial | Verify with Diagnostics recordings via `scripts/eval.py`. Target: zero dropped sentences across a full eval set. |
-| Time to text after a pause | Partial | Median 2.2s in the eval (mostly the pause setting). Decide a target and measure it on a fresh eval. |
-| Numbers and times | Partial | Eval shows "fifth floor" → "5th floor" and "1030" → "10:30" misses. Check whether `Formatting` should spell out ordinals. |
+| Time to text after a pause | Partial | Default pause lowered 2.0 → 1.5 s. `scripts/pause-gaps.py` on 20 Diagnostics sessions: 1.5 s cuts 5.9% of mid-sentence pauses (2.0 s: 3.5%; 1.2 s gains nothing more). Re-run on spontaneous speech, not only read scripts. |
+| Numbers and times | Done | "1030 AM" → "10:30 AM"; ordinals under ten now read as words ("5th floor" → "fifth floor"), dates keep digits ("Oct 5th"). |
 | Languages | Partial | Picker now shown in Settings (`MainView.showsLanguages`). Only English is evaluated. Add a script per language before claiming support. |
 | Mixed Indian languages + English | Partial | `mul-IN` lane exists. Untested in evals. |
 | Speech in an unselected language | Done | Low-confidence hint (`Model.lowConfidence`) suggests adding a language, once per session. |
-| Filler, stutter and self-correction cleanup | Done | Rules in `Formatting`/`TextProcessor`; AI pass is opt-in and experimental. |
+| Filler, stutter and self-correction cleanup | Done | Cleanup levels None / Standard / Smart. None keeps the recognizer's exact words (only your dictionary, snippets and spoken commands); Smart adds the on-device AI pass. |
 
 ## 2. Insertion (the gate: verified across common apps)
 
@@ -25,7 +25,27 @@ Expands the go-live gate in [CLAUDE.md](../CLAUDE.md). Status reflects the repo 
 | Secure fields refused | Done | `Insertion.verify` refuses secure fields. |
 | Clipboard restored | Done | Restored after 1.5 s; `pendingRestore` keeps the original across back-to-back pastes. Test with an image on the clipboard. |
 | Insertion after switching apps mid-sentence | Done | `verify` refuses a provably different field. |
-| Copy-only fallback when paste is blocked | Partial | Copy-only mode exists; no automatic fallback when Accessibility is missing. Consider one. |
+| Never a false "Inserted" | Partial | Each paste is confirmed by the focused field's length (`Insertion.landed`). Not taken, Accessibility off, no text field in focus (Finder), or secure keyboard entry on: the sentence is kept and the session ends in the notch with *Copy text*. Fields that don't report their text can't be checked and count as landed. Check in the matrix below that Electron and web editors never show a false "didn't land". |
+| Copy fallback when paste is blocked | Done | Automatic: see the row above. Copy-only mode remains as a setting. |
+
+### Insertion matrix (fill in on a signed build)
+
+For each app: dictate two sentences hands-free into the main text field. Pass = both land once, in order, with a space between, and no "didn't land" message. Also try once with nothing focused (expect the Copy view).
+
+| App | Field | Lands | No false "didn't land" | Notes |
+|---|---|---|---|---|
+| Cursor | Agent prompt | | | |
+| VS Code | Editor, and Copilot chat | | | |
+| Claude (desktop) | Prompt | | | |
+| ChatGPT (desktop) | Prompt | | | |
+| Chrome | Gmail compose, Google Docs | | | |
+| Safari | A web form | | | |
+| Slack | Message box | | | |
+| Notes | Note body | | | |
+| Terminal | Shell prompt (with and without Secure Keyboard Entry) | | | |
+| iTerm2 | Shell prompt | | | |
+| Messages | Message box | | | |
+| Finder | Rename a file | | | |
 
 ## 3. First run and permissions (the gate: guided first-run permissions)
 
@@ -42,6 +62,7 @@ Expands the go-live gate in [CLAUDE.md](../CLAUDE.md). Status reflects the repo 
 | Item | Status | Evidence / next step |
 |---|---|---|
 | Bottom launcher | Partial | `Capsule.swift`; states checked with `-WispSnapshotCapsule`. Verify hover and clicks on a real screen, with the Dock shown and hidden, and on a second display. |
+| Launch status | Decided | Ships with dictation as one product, not labeled beta. The rows below are still to verify on real calls before launch. |
 | Both sides captured | Partial | Microphone plus a Core Audio process tap. Verify on Zoom, Meet in Chrome, and FaceTime, including denying System Audio Recording. |
 | Notes quality | Partial | `-WispNotesEval` shows good summaries; the small model sometimes drops an action item. Tune on real meeting transcripts. |
 | Saved to Apple Notes | Partial | First auto-save worked on 2026-10-11. Now review-first with recordings attached; verify attachments land (Notes is sandboxed), the Automation prompt, a refusal, and iCloud vs On My Mac. |
@@ -51,12 +72,14 @@ Expands the go-live gate in [CLAUDE.md](../CLAUDE.md). Status reflects the repo 
 
 ## 4. Distribution
 
+**Held** (2026-10-13): installer and update testing aren't done yet. Agreed plan when it resumes: a DMG with a drag-to-Applications layout (a zip run from Downloads gets App Translocation, which breaks the Accessibility grant); Sparkle 2 with EdDSA-signed appcasts, embedded by `build-app.sh`; confirm an update keeps the Accessibility grant (same Developer ID, same designated requirement).
+
 | Item | Status | Evidence / next step |
 |---|---|---|
 | Developer ID signing | Partial | [scripts/release.sh](../scripts/release.sh) requires a Developer ID identity. Needs a real run with your certificate. |
 | Notarization and stapling | Partial | Script covers it. Needs a `wisp-notary` profile and a successful run. |
-| Installer format | Missing | Ships as a zip. Decide between zip and DMG. |
-| Auto-update | Missing | No update code. Sparkle with EdDSA-signed appcasts is the standard choice. |
+| Installer format | Held | DMG planned; ships as a zip until then. |
+| Auto-update | Held | Sparkle 2 planned. Until it ships, every fix means customers re-download. |
 | Minimum OS and Mac type | Decision | Requires macOS 26 and Apple silicon. BetterWispr supports macOS 14+ and Intel. Decide whether to add a fallback recognizer for older systems. |
 | Release notes and changelog | Missing | Needed for the auto-update feed. |
 | Uninstall guide | Missing | Document where Wisp keeps data (`~/Library/Application Support/Wisp`) and how to remove permissions. |
@@ -65,23 +88,26 @@ Expands the go-live gate in [CLAUDE.md](../CLAUDE.md). Status reflects the repo 
 
 | Item | Status | Evidence / next step |
 |---|---|---|
-| Pricing model | Decision | BetterWispr is free and open source. Choose the model before building licensing. |
-| License keys and activation | Missing | Needs network calls. See section 6. |
+| Pricing model | Decided | $9 one-time. Landing-page math updated in [landing-page.md](landing-page.md); re-check bump, upsell and team-pack prices against $9. |
+| License keys and activation | Held | Plan: offline Ed25519-signed keys issued by the merchant of record and verified on the Mac, so no activation server and no network for licensing. |
 | Checkout and payments | Missing | Pick a merchant of record (e.g. Paddle, Lemon Squeezy, Gumroad). |
-| Trial | Missing | Decide whether it is time-limited or feature-limited. |
+| Trial | Held | Plan: time-limited (e.g. 7 days), enforced locally. |
 | Refund policy | Missing | Write it before launch. |
 | Terms of service and EULA | Missing | Needed at checkout. |
 | Privacy policy | Missing | BetterWispr publishes one at `/privacy`. Wisp needs one that matches section 6. |
-| Support contact | Missing | A support email and a page for bug reports. |
+| Support contact | Partial | *Send Feedback…* (menu bar and Settings) opens a Mail draft with versions, permissions and settings, plus kept crash reports. Needs the address: `SUPPORT_EMAIL` at build time (`release.sh` requires it). A support page is still missing. |
 | Landing page and download page | Missing | Lead with live insertion and "nothing leaves your Mac". |
 
 ## 6. Privacy claims and telemetry (keep claims true)
+
+**Held** (2026-10-13) along with distribution. When Sparkle or licensing ships, reword the README and landing page to "Your voice and text never leave your Mac. Wisp only checks for updates." Also planned: a history retention setting (e.g. keep 7 days, or off), since history holds dictated text in plain JSON.
 
 | Item | Status | Evidence / next step |
 |---|---|---|
 | "No network code" | Done today | `grep` finds no networking in `Sources/`. This claim becomes false once updates or licensing are added. |
 | Update checks | Missing | Reword the claim to "no audio or text leaves your Mac; the app only checks for updates and licenses". |
-| Opt-in crash reports | Missing | Opt-in only, with a list of what is sent, shown before enabling. |
+| Opt-in crash reports | Done | Settings → *Keep crash reports* (off by default): MetricKit crash and hang reports kept in `~/Library/Application Support/Wisp/CrashReports` (newest 10). Nothing is sent; the person attaches them with Send Feedback. Turning it off deletes them. |
+| Unreadable state.json | Done | Moved aside as `state.unreadable-<date>.json`, never overwritten; missing keys load as defaults. |
 | Analytics on the Analytics tab | Done | Stays local in `state.json`. Numbers only, no text. |
 | Diagnostics recordings | Done | Off by default. Say clearly that recordings include audio. |
 
@@ -90,7 +116,7 @@ Once the product makes any network request, update the README "Privacy" section 
 ## 7. Engineering checks before each release
 
 - [ ] `./scripts/test-core.sh` passes (run here).
-- [ ] `swift test` passes in Xcode. XCTest is unavailable on the dev Mac, so run this on a machine with Xcode.
+- [ ] `./scripts/test-xctest.sh` passes: builds and runs the XCTest suite here against a stand-in XCTest. `swift test` in Xcode remains the reference when available.
 - [ ] `-WispSnapshot` renders every notch state with no layout regressions (light and dark).
 - [ ] `-WispSnapshotPages` and `-WispSnapshotAnalytics` render the Dictionary, Settings, and Analytics tabs.
 - [ ] Insertion matrix (section 2) re-run.
@@ -105,17 +131,17 @@ These are competitive gaps, not blockers. Decide which to build before launch.
 | Feature | Status | Notes |
 |---|---|---|
 | Languages in Settings | Done | Now shown. Needs evals per language (section 1). |
-| Cleanup levels (None / Light / Medium) | Missing | Wisp has rules-only cleanup and an opt-in AI pass. A "None" level is cheap and builds trust. |
+| Cleanup levels | Done | None / Standard / Smart in Settings. |
 | Per-app writing style | Missing | Map bundle IDs to casual or formal. |
 | Learn from corrections | Missing | Prompt after a manual fix; reuse `Vocabulary.correct`. |
 | Custom shortcut with F-keys | Partial | `Shortcut` validation exists. Confirm F-keys are accepted. |
 | Hold-to-talk and toggle | Done | Both supported. |
-| Notetaker (meetings) | Deferred | Large separate product. |
+| Notetaker (meetings) | Done | Ships in the same $9 product. |
 | Side utility (coding agents, sticky notes) | Deferred | See [docs/side-utility-prd.md](side-utility-prd.md). Shelve until dictation sells. |
 
 ## 9. Decisions needed from you
 
-1. Pricing model (one-time, subscription, or open core).
+1. ~~Pricing model~~ Decided: $9 one-time.
 2. Whether to support macOS 14/15 and Intel with a fallback recognizer, or keep macOS 26 and Apple silicon.
 3. Whether to add a third-party engine (Whisper or Parakeet) for more languages. CLAUDE.md currently defers this.
 4. Merchant of record and installer format.
