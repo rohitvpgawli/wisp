@@ -122,6 +122,30 @@ import Carbon
         AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
         return subrole as? String == kAXSecureTextFieldSubrole as String
     }
+    /// The focused field's length before a paste, so `landed` can tell whether the text arrived.
+    /// Nil when the field doesn't report its text (many web and Electron editors), which means "can't tell".
+    static func fieldLength() -> Int? {
+        guard let element = capture()?.element else { return nil }
+        var count: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &count) == .success, let count = count as? Int { return count }
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value) == .success, let text = value as? String else { return nil }
+        return (text as NSString).length
+    }
+    /// Whether a paste visibly arrived: the focused field's length changed within `timeout`. Nil when it can't be checked.
+    /// A paste is handled asynchronously by the target app, so this polls briefly instead of reading once.
+    static func landed(before: Int?, timeout: Duration = .milliseconds(800)) async -> Bool? {
+        guard let before else { return nil }
+        let clock = ContinuousClock(), deadline = clock.now + timeout
+        while clock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+            guard let now = fieldLength() else { return nil }
+            if now != before { return true }
+        }
+        return false
+    }
+    /// Another app (Terminal's Secure Keyboard Entry, a password prompt) is holding secure input, which can block typing.
+    static var secureInputOn: Bool { IsSecureEventInputEnabled() }
     /// Shortcut keys may still be held after Space is released; a paste sent then would arrive as ⌃⌥⌘V.
     static func waitForModifierRelease() async {
         let held: CGEventFlags = [.maskControl, .maskAlternate, .maskCommand, .maskShift]

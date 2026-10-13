@@ -18,6 +18,15 @@ struct SavedState: Codable {
     var history: [Entry] = []
     /// Daily totals behind Analytics. Counts only, kept even when history is off or cleared. Nil in files saved before Analytics.
     var usage: [DayUsage]?
+    init() {}
+    /// Missing keys fall back to defaults, so a file from an older or newer version still loads.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        dictionary = try c.decodeIfPresent([Replacement].self, forKey: .dictionary) ?? []
+        snippets = try c.decodeIfPresent([Replacement].self, forKey: .snippets) ?? []
+        history = try c.decodeIfPresent([Entry].self, forKey: .history) ?? []
+        usage = try c.decodeIfPresent([DayUsage].self, forKey: .usage)
+    }
 }
 
 @MainActor final class Model: ObservableObject {
@@ -122,6 +131,9 @@ struct SavedState: Codable {
     private var lastInserted: (text: String, destination: Insertion.Destination)?
     /// Sentences that had nowhere to go (no text field in focus), shown to copy when the session ends.
     private var unplaced: [String] = []
+    private var unplacedReason = NotTyped.noField
+    /// macOS's Accessibility prompt is shown at most once per session.
+    private var permissionAsked = false
     /// Set after each inserted sentence: the next one targets wherever the person is typing when they start it.
     private var needsTarget = false
     /// When the current sentence's speech began, for measuring speaking time (thinking pauses excluded).
@@ -146,7 +158,7 @@ struct SavedState: Codable {
 
     init() {
         notetaker.onImport = { [weak self] in self?.importRecording($0) }
-        if let data = try? Data(contentsOf: path), let stored = try? JSONDecoder().decode(SavedState.self, from: data) { saved = stored }
+        loadSaved()
         Task { [weak self] in
             let ids = await SpeechTranscriber.supportedLocales.map { $0.identifier(.bcp47) }
             self?.availableLanguages = ids.sorted { Self.languageName($0).localizedStandardCompare(Self.languageName($1)) == .orderedAscending }
@@ -375,19 +387,12 @@ struct SavedState: Codable {
             if let name = destination?.name { targetName = name; Log.insertion.notice("Dictation target at insert: \(name, privacy: .public)") }
         }
         guard let target = destination else {
-            // No text field in focus (Finder or Wisp frontmost): keep the sentence to copy when the session ends.
-            guard TextProcessor.hasWords(text) else { return }
-            let piece = Segmenting.piece(after: unplaced.last, next: text, sameField: true)
-            speech.note(["event": "unplaced", "processed": text])
-            unplaced.append(piece)
-            lastInserted = nil   // "Scratch that" now means this sentence.
-            transcript = ""; volatileTail = ""
-            tally(piece, spoken: spoken, newDictation: unplaced.count == 1 && sentencesInserted == 0)
-            record(piece, app: "Copy")
-            needsTarget = true
-            targetName = Self.noTarget
-            show("No text field in focus. Wisp will keep this for you to copy.", session: session)
-            return
+            // No text field in focus (Finder or Wisp frontmost).
+            keepForCopy(text, why: .noField, spoken: spoken, session: session); return
+        }
+        guard Insertion.trusted else {
+            if !permissionAsked { permissionAsked = true; Insertion.requestPermission() }
+            keepForCopy(text, why: .noAccessibility, spoken: spoken, session: session); return
         }
         let sameField = lastInserted.map { Insertion.sameField($0.destination, target) } ?? false
         let piece = Segmenting.piece(after: lastInserted?.text, next: text, sameField: sameField)
@@ -395,11 +400,19 @@ struct SavedState: Codable {
         guard !piece.isEmpty else { return }
         await Insertion.waitForModifierRelease()
         guard token == session else { throw CancellationError() }
+        let before = Insertion.fieldLength()
         do { try Insertion.insert(piece, into: target) }
         catch {
             Log.insertion.error("Insertion refused: \(error.localizedDescription, privacy: .public)")
             transcript = text; volatileTail = ""
             throw error
+        }
+        // A paste the field provably didn't take, or one Wisp can't check while secure input may be blocking it, is kept to copy.
+        let landed = await Insertion.landed(before: before)
+        guard token == session else { throw CancellationError() }
+        if landed == false || (landed == nil && Insertion.secureInputOn) {
+            Log.insertion.error("Paste not confirmed in \(target.name, privacy: .public) (landed: \(String(describing: landed), privacy: .public), secure input: \(Insertion.secureInputOn, privacy: .public))")
+            keepForCopy(text, why: Insertion.secureInputOn ? .secureInput : .notLanded, spoken: spoken, session: session); return
         }
         lastInserted = (piece, target)
         sentencesInserted += 1
@@ -581,14 +594,49 @@ struct SavedState: Codable {
             } catch { if token == session, !(error is CancellationError) { recover(error.localizedDescription) } }
         }
     }
-    static let noTargetMessage = "No text field was in focus, so there was nowhere to type. Copy your text below."
-    /// Ends the session showing the sentences that had nowhere to go, with Copy.
+    /// Why a sentence couldn't be typed. Each keeps the words for Copy and says so in plain language.
+    enum NotTyped {
+        case noField, noAccessibility, notLanded, secureInput
+        /// Shown while listening continues.
+        var note: String {
+            switch self {
+            case .noField: return "No text field in focus. Wisp will keep this for you to copy."
+            case .noAccessibility: return "Accessibility is off, so Wisp can’t type. It’ll keep your words to copy."
+            case .notLanded: return "That sentence didn’t land. Wisp kept it for you to copy."
+            case .secureInput: return "Secure keyboard entry is on, so Wisp kept this for you to copy."
+            }
+        }
+        /// Shown under the text when the session ends.
+        var summary: String {
+            switch self {
+            case .noField: return "No text field was in focus, so there was nowhere to type. Copy your text below."
+            case .noAccessibility: return "Turn on Wisp in System Settings → Privacy & Security → Accessibility so it can type. Copy your text below."
+            case .notLanded: return "The app didn’t take the text. Copy it below and paste it yourself."
+            case .secureInput: return "Secure keyboard entry is on (Terminal or a password manager), which can block typing. Copy your text below."
+            }
+        }
+    }
+    /// Keeps a sentence that couldn't be typed, to copy when the session ends, and keeps listening.
+    private func keepForCopy(_ text: String, why: NotTyped, spoken: Double?, session: UUID) {
+        guard TextProcessor.hasWords(text) else { return }
+        let piece = Segmenting.piece(after: unplaced.last, next: text, sameField: true)
+        speech.note(["event": "unplaced", "processed": text, "reason": "\(why)"])
+        unplaced.append(piece); unplacedReason = why
+        lastInserted = nil   // "Scratch that" now means this sentence.
+        transcript = ""; volatileTail = ""
+        tally(piece, spoken: spoken, newDictation: unplaced.count == 1 && sentencesInserted == 0)
+        record(piece, app: "Copy")
+        needsTarget = true
+        if why == .noField { targetName = Self.noTarget }
+        show(why.note, session: session)
+    }
+    /// Ends the session showing the sentences that weren't typed, with Copy.
     private func showUnplaced() {
         endpointer?.cancel(); watchdog?.cancel(); speech.cancel()
         audioLevel = 0; pauseProgress = 0; held = false; receipt = nil
         transcript = unplaced.joined(); volatileTail = ""
         targetName = sentencesInserted > 0 ? "Not inserted" : "Your text"
-        phase = .review; message = Self.noTargetMessage
+        phase = .review; message = unplacedReason.summary
         showHUD?()
     }
     func insert() {
@@ -603,14 +651,27 @@ struct SavedState: Codable {
             if let name = destination?.name { targetName = name; Log.insertion.notice("Dictation target at finish: \(name, privacy: .public)") }
         }
         guard destination != nil else {
-            phase = .review; message = Self.noTargetMessage
+            phase = .review; message = NotTyped.noField.summary
+            return
+        }
+        guard Insertion.trusted else {
+            Insertion.requestPermission()
+            phase = .review; message = NotTyped.noAccessibility.summary
             return
         }
         let session = token
         await Insertion.waitForModifierRelease()
         guard token == session else { return }
         do {
+            let before = Insertion.fieldLength()
             try Insertion.insert(transcript, into: destination)
+            let landed = await Insertion.landed(before: before)
+            guard token == session else { return }
+            if landed == false || (landed == nil && Insertion.secureInputOn) {
+                Log.insertion.error("Paste not confirmed (landed: \(String(describing: landed), privacy: .public))")
+                phase = .review; message = (Insertion.secureInputOn ? NotTyped.secureInput : .notLanded).summary
+                return
+            }
             phase = .delivered; message = ""
             Task {
                 try? await Task.sleep(for: .seconds(1.2))
@@ -666,7 +727,7 @@ struct SavedState: Codable {
         token = UUID(); startTask?.cancel(); watchdog?.cancel(); endpointer?.cancel(); speech.cancel()
         isPreview = false; expanded = false; audioLevel = 0; startedAt = nil; copied = false; pauseProgress = 0
         transcript = ""; volatileTail = ""; recognizerReadyAt = nil; detectorReporting = false; noiseGate = NoiseGate()
-        committing = false; finishRequested = false; sessionEntry = nil; lastInserted = nil; unplaced = []; sentencesInserted = 0; justInserted = false; justRemoved = false; receipt = nil; languageHintShown = false; needsTarget = false; sentenceStart = nil
+        committing = false; finishRequested = false; sessionEntry = nil; lastInserted = nil; unplaced = []; permissionAsked = false; sentencesInserted = 0; justInserted = false; justRemoved = false; receipt = nil; languageHintShown = false; needsTarget = false; sentenceStart = nil
     }
     /// Ends whatever is happening and rests in the idle pill (or hides completely after a preview).
     func cancel() {
@@ -702,7 +763,22 @@ struct SavedState: Codable {
     /// Set by visual snapshot runs, which load synthetic data that must never reach state.json.
     var persistenceDisabled = false
     #endif
+    /// An unreadable state.json is moved aside, never overwritten, so the person's dictionary and history can be recovered.
+    private func loadSaved() {
+        guard let data = try? Data(contentsOf: path) else { return }
+        do { saved = try JSONDecoder().decode(SavedState.self, from: data) }
+        catch {
+            let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+            let aside = path.deletingLastPathComponent().appendingPathComponent("state.unreadable-\(stamp).json")
+            do { try FileManager.default.moveItem(at: path, to: aside) }
+            catch { readOnly = true }   // Couldn't move it: don't write over it either.
+            Log.app.error("state.json unreadable (\(error.localizedDescription, privacy: .public)); kept as \(aside.lastPathComponent, privacy: .public)")
+        }
+    }
+    /// Set when state.json couldn't be read or moved aside; nothing is saved this run rather than lose it.
+    private var readOnly = false
     func persist() {
+        if readOnly { return }
         #if DEBUG
         if persistenceDisabled { return }
         #endif
