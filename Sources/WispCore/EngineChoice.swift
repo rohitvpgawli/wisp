@@ -56,3 +56,54 @@ public enum EngineChoice {
         return result
     }
 }
+
+// MARK: Meetings and imported recordings
+
+extension EngineChoice {
+    /// A word Parakeet heard, with its time in the recording and its confidence.
+    public struct Word: Equatable, Sendable {
+        public var text: String
+        public var start: Double
+        public var end: Double
+        public var confidence: Double
+        public init(text: String, start: Double, end: Double, confidence: Double) {
+            self.text = text; self.start = start; self.end = end; self.confidence = confidence
+        }
+    }
+
+    /// A pause this long ends a transcript line even without a full stop, so the other side's words can fall between.
+    public static let lineGap = 1.2
+
+    /// Parakeet's reading of one side of a recording as transcript lines: one per sentence (or per stretch of speech
+    /// between pauses), fillers out, and short unsure lines left out as noise, like a cough or the far side's echo.
+    public static func lines(_ words: [Word], speaker: MeetingNotes.Speaker) -> [MeetingNotes.Line] {
+        var lines: [MeetingNotes.Line] = []
+        var current: [Word] = []
+        func close() {
+            defer { current = [] }
+            guard let first = current.first else { return }
+            let text = withoutFillers(current.map(\.text).joined(separator: " "))
+            let count = Usage.wordCount(text)
+            let confidence = current.map(\.confidence).reduce(0, +) / Double(current.count)
+            guard count > 0, !(count <= noiseWords && confidence < noiseConfidence) else { return }
+            lines.append(MeetingNotes.Line(speaker: speaker, start: first.start, text: text))
+        }
+        for word in words {
+            if let last = current.last, word.start - last.end >= lineGap { close() }
+            current.append(word)
+            if let mark = word.text.last, ".?!".contains(mark) { close() }
+        }
+        close()
+        return lines
+    }
+
+    /// One side of a meeting: Parakeet's lines, unless it heard under half as many words as Apple did there
+    /// (it once dropped a whole clause), or nothing at all.
+    public static func side(apple: [MeetingNotes.Line], accurate: [MeetingNotes.Line]?) -> (lines: [MeetingNotes.Line], source: Source) {
+        guard let accurate, !accurate.isEmpty else { return (apple, .apple) }
+        let appleWords = apple.reduce(0) { $0 + Usage.wordCount($1.text) }
+        let accurateWords = accurate.reduce(0) { $0 + Usage.wordCount($1.text) }
+        if appleWords >= 8 && accurateWords * 2 < appleWords { return (apple, .apple) }
+        return (accurate, .accurate)
+    }
+}

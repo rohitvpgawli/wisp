@@ -237,6 +237,21 @@ check("Parakeet's fillers are dropped", EngineChoice.withoutFillers("Uh, so I th
 check("Hyphenated sounds aren't fillers", EngineChoice.withoutFillers("Mm-hmm. Hold on, uh-huh."), "Mm-hmm. Hold on, uh-huh.")
 check("Capital after a dropped filler", EngineChoice.withoutFillers("Yeah, sounds good. Uh grab coffee on the way."), "Yeah, sounds good. Grab coffee on the way.")
 check("Parakeet languages", ["en-US", "en-IN", "de_DE", "hi-IN", "mul-IN", "ja-JP"].map { EngineChoice.supports(locale: $0) ? "y" : "n" }.joined(), "yyynnn")
+let heardWords: [EngineChoice.Word] = [("Uh", 0.0, 0.2, 0.9), ("Hi", 0.3, 0.5, 0.95), ("team.", 0.5, 0.8, 0.95), ("Ship", 1.0, 1.2, 0.9),
+    ("it", 1.2, 1.3, 0.9), ("Friday", 1.3, 1.6, 0.9), ("Then", 4.0, 4.2, 0.9), ("we", 4.2, 4.3, 0.9), ("talk.", 4.3, 4.6, 0.9), ("Yeah.", 9.0, 9.2, 0.5)]
+    .map { EngineChoice.Word(text: $0.0, start: $0.1, end: $0.2, confidence: $0.3) }
+check("Parakeet's words become lines by sentence and pause", EngineChoice.lines(heardWords, speaker: .them).map { "\($0.start)|\($0.text)" }.joined(separator: " / "),
+      "0.0|Hi team. / 1.0|Ship it Friday / 4.0|Then we talk.")
+let appleSide = [MeetingNotes.Line(speaker: .me, start: 0, text: "We fixed the onboarding bog and the next build is green today.")]
+check("A meeting side takes Parakeet's lines", EngineChoice.side(apple: appleSide, accurate: [.init(speaker: .me, start: 0, text: "We fixed the onboarding bug and the next build is green today.")]).source.rawValue, "accurate")
+check("A much shorter side keeps Apple's lines", EngineChoice.side(apple: appleSide, accurate: [.init(speaker: .me, start: 0, text: "We fixed it.")]).source.rawValue, "apple")
+check("No reading keeps Apple's lines", EngineChoice.side(apple: appleSide, accurate: []).source.rawValue, "apple")
+let echoCall: [MeetingNotes.Line] = [.init(speaker: .me, start: 8.2, text: "Elon Musk has called 2008 the worst year of his life."),
+    .init(speaker: .them, start: 44.4, text: "My 1st guess is the man who made electric cars a thing, and is working on reusable rockets."),
+    .init(speaker: .me, start: 44.5, text: "My first guess is the man who made electric cars a thing and is working on reusable rocket."),
+    .init(speaker: .me, start: 50, text: "Yes, exactly."), .init(speaker: .me, start: 52, text: "I think it's Elon Musk, honestly.")]
+check("The microphone's echo of the other side is dropped", MeetingNotes.withoutEcho(echoCall).map { "\($0.speaker.rawValue) \(Int($0.start))" }.joined(separator: ", "), "You 8, Others 44, You 50, You 52")
+check("Without the other side, nothing is an echo", String(MeetingNotes.withoutEcho(echoCall.filter { $0.speaker == .me }).count), "4")
 check("Spaced time", Formatting.clean("Invites go out Friday at 3 30 pm, and 3.30pm too."), "Invites go out Friday at 3:30 PM, and 3:30 PM too.")
 check("Dotted time", Formatting.clean("The call starts at 10.30 AM."), "The call starts at 10:30 AM.")
 check("Colon time unchanged", Formatting.clean("Call me at 3:30 p.m."), "Call me at 3:30 p.m.")

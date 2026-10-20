@@ -32,4 +32,24 @@ final class EngineChoiceTests: XCTestCase {
         XCTAssertEqual(TechVocabulary.apply("Moving to Versale, then Warcell and Worcel. Build a voice in 11 labs or Eleven Labs, render in seed dance."),
                        "Moving to Vercel, then Vercel and Vercel. Build a voice in ElevenLabs or ElevenLabs, render in Seedance.")
     }
+    func testMeetingLinesFromWords() {
+        let words: [EngineChoice.Word] = [("Uh", 0.0, 0.2, 0.9), ("Hi", 0.3, 0.5, 0.95), ("team.", 0.5, 0.8, 0.95), ("Ship", 1.0, 1.2, 0.9),
+            ("it", 1.2, 1.3, 0.9), ("Friday", 1.3, 1.6, 0.9), ("Then", 4.0, 4.2, 0.9), ("we", 4.2, 4.3, 0.9), ("talk.", 4.3, 4.6, 0.9), ("Yeah.", 9.0, 9.2, 0.5)]
+            .map { EngineChoice.Word(text: $0.0, start: $0.1, end: $0.2, confidence: $0.3) }
+        XCTAssertEqual(EngineChoice.lines(words, speaker: .them).map { "\($0.start)|\($0.text)" }.joined(separator: " / "), "0.0|Hi team. / 1.0|Ship it Friday / 4.0|Then we talk.")
+    }
+    func testMeetingSideChoice() {
+        let apple = [MeetingNotes.Line(speaker: .me, start: 0, text: "We fixed the onboarding bog and the next build is green today.")]
+        XCTAssertEqual(EngineChoice.side(apple: apple, accurate: [.init(speaker: .me, start: 0, text: "We fixed the onboarding bug and the next build is green today.")]).source, .accurate)
+        XCTAssertEqual(EngineChoice.side(apple: apple, accurate: [.init(speaker: .me, start: 0, text: "We fixed it.")]).source, .apple)
+        XCTAssertEqual(EngineChoice.side(apple: apple, accurate: []).source, .apple)
+    }
+    func testMicrophoneEchoIsDropped() {
+        let lines: [MeetingNotes.Line] = [.init(speaker: .me, start: 8.2, text: "Elon Musk has called 2008 the worst year of his life."),
+            .init(speaker: .them, start: 44.4, text: "My 1st guess is the man who made electric cars a thing, and is working on reusable rockets."),
+            .init(speaker: .me, start: 44.5, text: "My first guess is the man who made electric cars a thing and is working on reusable rocket."),
+            .init(speaker: .me, start: 50, text: "Yes, exactly."), .init(speaker: .me, start: 52, text: "I think it's Elon Musk, honestly.")]
+        XCTAssertEqual(MeetingNotes.withoutEcho(lines).map { "\($0.speaker.rawValue) \(Int($0.start))" }.joined(separator: ", "), "You 8, Others 44, You 50, You 52")
+        XCTAssertEqual(MeetingNotes.withoutEcho(lines.filter { $0.speaker == .me }).count, 4)
+    }
 }

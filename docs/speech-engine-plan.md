@@ -79,7 +79,8 @@ Decided: FluidAudio accepted as the one dependency; Accurate is the default once
 - Diagnostics records both engines' text per sentence so later evals compare them on real speech.
 - Cleanup level None should still remove Parakeet's "um/uh", since Apple never produced them.
 
-### Phase 2: notetaker and import
+### Phase 2: notetaker and import (built 2026-10-20; live meeting check pending)
+Result on a 17-minute import: transcription ~4 s with Parakeet vs ~15 s with Apple; "Kubernetes" 4/0, "git status" 2/0, "GitHub" 8/2. A meeting is re-read only when its recording is kept (*Attach the recording*, on by default).
 - Import a recording: run Parakeet instead of `SpeechAnalyzer.analyzeSequence` when installed (30–200× real time, timestamps per word).
 - Meetings: keep Apple live; re-transcribe each side's audio file with Parakeet at stop, before `NotesWriter` runs. Both sides are already saved as `You.m4a` / `Others.m4a`.
 

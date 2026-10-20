@@ -25,7 +25,7 @@ public enum MeetingNotes {
     /// One long stretch of speech (the recognizer can return minutes of it as a single phrase) is split between sentences.
     public static func merge(_ lines: [Line], maxWords: Int = 90) -> [Line] {
         var merged: [Line] = []
-        for line in lines.sorted(by: { $0.start < $1.start }) {
+        for line in withoutEcho(lines).sorted(by: { $0.start < $1.start }) {
             for text in paragraphs(line.text, maxWords: maxWords) {
                 if var last = merged.last, last.speaker == line.speaker, words(last.text) + words(text) <= maxWords {
                     last.text += " " + text
@@ -36,6 +36,31 @@ public enum MeetingNotes {
             }
         }
         return merged
+    }
+
+    /// On a call through the Mac's speakers the microphone hears the other side too, so their words come back as "You"
+    /// a moment later. A "You" line is that echo when it starts while an "Others" line is being said (from 2 s before it
+    /// to its estimated end) and at least 60% of its words are in that line. Lines under three words are kept: "Yes." is
+    /// as likely to be a reply.
+    public static func withoutEcho(_ lines: [Line]) -> [Line] {
+        let others = lines.filter { $0.speaker == .them }.map { (line: $0, words: Set(normalized($0.text))) }
+        guard !others.isEmpty else { return lines }
+        return lines.filter { line in
+            guard line.speaker == .me else { return true }
+            let mine = normalized(line.text)
+            guard mine.count >= 3 else { return true }
+            return !others.contains { other in
+                let end = other.line.start + 3 + 0.5 * Double(other.words.count)
+                guard line.start >= other.line.start - 2, line.start <= end else { return false }
+                return Double(mine.filter(other.words.contains).count) / Double(mine.count) >= 0.6
+            }
+        }
+    }
+
+    /// Lowercased words without punctuation, with "1st" … "9th" read as words, for comparing two hearings of one sentence.
+    static func normalized(_ text: String) -> [String] {
+        let ordinals = ["1st": "first", "2nd": "second", "3rd": "third", "4th": "fourth", "5th": "fifth", "6th": "sixth", "7th": "seventh", "8th": "eighth", "9th": "ninth"]
+        return text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "'" }).map { ordinals[String($0)] ?? String($0) }
     }
 
     /// Groups sentences into pieces of at most `maxWords` (a single longer sentence stays whole).

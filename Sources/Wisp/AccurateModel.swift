@@ -23,12 +23,19 @@ import WispCore
     private var work: Task<Void, Never>?
 
     private init() {
-        enabled = UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool ?? true
+        enabled = UserDefaults.standard.object(forKey: Self.enabledKey) == nil || UserDefaults.standard.bool(forKey: Self.enabledKey)
         if Self.isInstalled { load() }
     }
 
     /// Whether dictation should ask Parakeet.
     var isActive: Bool { enabled && state == .ready }
+
+    /// For work that can wait a moment (meeting notes, imports): waits while the model is still loading after launch.
+    func readyIfOn(within limit: Duration = .seconds(30)) async -> Bool {
+        let deadline = ContinuousClock.now + limit
+        while enabled, state == .loading, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(100)) }
+        return isActive
+    }
 
     var detail: String {
         switch state {
@@ -128,6 +135,55 @@ import WispCore
             Task { answer.resume(await job.value) }
             Task { try? await Task.sleep(for: timeout); answer.resume(nil) }
         }
+    }
+}
+
+extension AccurateModel {
+    /// Parakeet's words in a whole recording (a meeting side, an imported file), timed from its start; nil if the model
+    /// isn't ready or the file can't be read. About 400× real time on an M4: an hour takes about ten seconds.
+    func words(in file: URL, progress: @escaping @MainActor (Double) -> Void = { _ in }) async -> [EngineChoice.Word]? {
+        guard let manager, state == .ready else { return nil }
+        // FluidAudio reports progress for anything over 15 s, on one stream at a time; dictation is off during notes.
+        let stream = await manager.transcriptionProgressStream
+        let watcher = Task { @MainActor in for try await fraction in stream { progress(fraction) } }
+        defer { watcher.cancel() }
+        let started = Date()
+        do {
+            var decoder = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
+            let result = try await manager.transcribe(file, decoderState: &decoder)
+            let words = Self.words(from: result.tokenTimings ?? [])
+            Log.speech.notice("Accurate model read \(Int(result.duration), privacy: .public) s of audio in \(String(format: "%.1f", Date().timeIntervalSince(started)), privacy: .public) s (\(words.count, privacy: .public) words)")
+            return words
+        } catch {
+            Log.speech.error("Accurate model couldn’t read \(file.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
+    /// Parakeet's SentencePiece tokens as words: a token starting with "▁" or a space begins a new word.
+    nonisolated static func words(from tokens: [TokenTiming]) -> [EngineChoice.Word] {
+        var words: [EngineChoice.Word] = []
+        var confidences: [Float] = []
+        for token in tokens {
+            let piece = token.token.replacingOccurrences(of: "▁", with: " ")
+            // Parakeet sometimes writes a number without its word marker ("called2008"); a lowercase word of three letters
+            // or more can't end in digits, while "V6" and "mp3" stay whole.
+            let current = words.last?.text ?? ""
+            let gluedNumber = piece.first?.isNumber == true && current.count >= 3 && current.allSatisfy(\.isLetter) && current.last?.isLowercase == true
+            if piece.hasPrefix(" ") || words.isEmpty || gluedNumber {
+                let text = piece.trimmingCharacters(in: .whitespaces)
+                guard !text.isEmpty else { continue }
+                if let last = words.indices.last { words[last].confidence = Double(confidences.reduce(0, +) / Float(confidences.count)) }
+                words.append(EngineChoice.Word(text: text, start: token.startTime, end: token.endTime, confidence: Double(token.confidence)))
+                confidences = [token.confidence]
+            } else {
+                words[words.count - 1].text += piece
+                words[words.count - 1].end = token.endTime
+                confidences.append(token.confidence)
+            }
+        }
+        if let last = words.indices.last, !confidences.isEmpty { words[last].confidence = Double(confidences.reduce(0, +) / Float(confidences.count)) }
+        return words
     }
 }
 

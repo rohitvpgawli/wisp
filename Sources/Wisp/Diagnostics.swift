@@ -62,6 +62,20 @@ final class DiagnosticsRecorder: @unchecked Sendable {
         audio = nil
         try? events?.close(); events = nil
     }
+    /// With "Save recordings for troubleshooting" on, keeps what Apple heard live and what the Accurate model read for
+    /// each side of a meeting, in `<time>-meeting/transcripts.json`. It outlives the meeting's own folder, which is
+    /// deleted once the note is saved. Text only: the audio goes to Notes or is discarded as usual.
+    static func keepMeeting(_ sides: [[String: Any]], startedAt: Date) {
+        guard enabled else { return }
+        let stamp = ISO8601DateFormatter().string(from: startedAt).replacingOccurrences(of: ":", with: "-")
+        let directory = folder.appendingPathComponent(stamp + "-meeting", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let data = try JSONSerialization.data(withJSONObject: ["startedAt": stamp, "sides": sides], options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: directory.appendingPathComponent("transcripts.json"))
+            prune()
+        } catch { Log.app.error("Couldn’t keep the meeting transcripts: \(error.localizedDescription, privacy: .public)") }
+    }
     private static func prune() {
         let sessions = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         for old in sessions.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }).dropFirst(keep) {

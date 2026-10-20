@@ -184,10 +184,38 @@ import WispCore
         for lane in lanes { await lane.finish() }
         lanes = []; live = [:]
         guard self.token == token, let session else { return }
+        await reread(session, token: token)
+        guard self.token == token else { return }
         let missing = missingOthers ? "Only your microphone was recorded. Allow Wisp under System Audio Recording to include the other side." : nil
         await writeDraft(token: token, session: session, startedAt: startedAt, duration: Date().timeIntervalSince(startedAt), source: nil, notice: missing) {
             await Recording.mix(in: session)
         }
+    }
+
+    /// With the Accurate model on, Parakeet re-reads each side's kept recording (about ten seconds per hour) and its lines
+    /// replace what Apple heard live, side by side (`EngineChoice.side`). Without a kept recording the notes use Apple's lines.
+    private func reread(_ folder: URL, token: UUID) async {
+        guard EngineChoice.supports(locale: locale.identifier(.bcp47)), await AccurateModel.shared.readyIfOn(), self.token == token else { return }
+        var result: [MeetingNotes.Line] = []
+        var sides: [[String: Any]] = []
+        for (speaker, name) in [(MeetingNotes.Speaker.me, "You.m4a"), (.them, "Others.m4a")] {
+            let apple = lines.filter { $0.speaker == speaker }
+            let file = folder.appendingPathComponent(name)
+            // A side that heard nothing (the tap is silent when nothing plays) has no recording worth reading.
+            let seconds = (try? AVAudioFile(forReading: file)).map { Double($0.length) / $0.processingFormat.sampleRate } ?? 0
+            guard seconds >= 1 else { result += apple; continue }
+            let started = Date()
+            let words = await AccurateModel.shared.words(in: file)
+            guard self.token == token else { return }
+            let accurate = words.map { EngineChoice.lines($0, speaker: speaker) }
+            let choice = EngineChoice.side(apple: apple, accurate: accurate)
+            Log.speech.notice("Meeting side \(speaker.rawValue, privacy: .public): \(choice.source.rawValue, privacy: .public) lines (\(choice.lines.count, privacy: .public); Apple had \(apple.count, privacy: .public))")
+            result += choice.lines
+            sides.append(["speaker": speaker.rawValue, "seconds": Int(seconds), "readMs": Int(Date().timeIntervalSince(started) * 1000), "used": choice.source.rawValue,
+                          "apple": apple.map { ["start": $0.start, "text": $0.text] }, "accurate": accurate.map { $0.map { ["start": $0.start, "text": $0.text] } } ?? NSNull()])
+        }
+        lines = result
+        if !sides.isEmpty { DiagnosticsRecorder.keepMeeting(sides, startedAt: startedAt) }
     }
 
     /// Makes notes from a recording made elsewhere (a voice memo, a Zoom or Meet file): the same review and Save to Notes
@@ -256,14 +284,26 @@ import WispCore
                 do { try await RecordingImport.compactCopy(of: pcm, to: folder.appendingPathComponent(Recording.name)); return [Recording.name] }
                 catch { Log.speech.error("Couldn’t copy the recording to attach: \(error.localizedDescription, privacy: .public)"); return [] }
             }
-            do {
-                try await RecordingImport.transcribe(pcm, locale: first) { [weak self] text, start, end, isFinal in
-                    guard let self, self.token == token else { return }
-                    if end.isFinite, end > heard { heard = end; update() }
-                    // All speech is "You": one track can't tell speakers apart, and the transcript leaves the label out for one voice.
-                    if isFinal { self.heard(MeetingNotes.Line(speaker: .me, start: start, text: text), token: token) }
-                }
-            } catch { attachment.cancel(); throw error }
+            // The Accurate model reads the whole file at about 400× real time; Apple's recognizer is the fallback.
+            // All speech is "You": one track can't tell speakers apart, and the transcript leaves the label out for one voice.
+            var transcribed = false
+            if EngineChoice.supports(locale: first.identifier(.bcp47)), await AccurateModel.shared.readyIfOn(), self.token == token {
+                let words = await AccurateModel.shared.words(in: pcm) { fraction in heard = fraction * source.duration; update() }
+                guard self.token == token else { attachment.cancel(); try? FileManager.default.removeItem(at: pcm); return }
+                let found = words.map { EngineChoice.lines($0, speaker: .me) } ?? []
+                for line in found { self.heard(line, token: token) }
+                transcribed = !found.isEmpty
+                if !transcribed { heard = 0; update() }
+            }
+            if !transcribed {
+                do {
+                    try await RecordingImport.transcribe(pcm, locale: first) { [weak self] text, start, end, isFinal in
+                        guard let self, self.token == token else { return }
+                        if end.isFinite, end > heard { heard = end; update() }
+                        if isFinal { self.heard(MeetingNotes.Line(speaker: .me, start: start, text: text), token: token) }
+                    }
+                } catch { attachment.cancel(); throw error }
+            }
             let audio = await attachment.value
             try? FileManager.default.removeItem(at: pcm)
             guard self.token == token else { return }
