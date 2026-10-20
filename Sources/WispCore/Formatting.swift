@@ -15,9 +15,16 @@ public enum Formatting {
             .replacingOccurrences(of: " ([,.!?;:])", with: "$1", options: .regularExpression)
         // Stutters: "the the", "I I". Skips words that legitimately repeat ("that that", "had had").
         text = text.replacingOccurrences(of: "(?i)\\b(?!(?:that|had|is|do)\\b)([a-z']+)(?:[ ,]+\\1\\b)+", with: "$1", options: .regularExpression)
-        text = transform(text, pattern: "(?i)\\b([0-9]{3,4})\\s*(a\\.?m\\.?|p\\.?m\\.?)(?![a-z])") { groups in
+        // A full stop after "AM" ends the sentence; only the dotted "a.m." owns its dots, and keeps them.
+        let meridiem = "(am|pm|a\\.m\\.?|p\\.m\\.?)(?![a-z])"
+        func suffix(_ written: String) -> String { written.contains(".") ? written : written.uppercased() }
+        text = transform(text, pattern: "(?i)\\b([0-9]{3,4})\\s*" + meridiem) { groups in
             guard let digits = Int(groups[1]), (1...12).contains(digits / 100), (0...59).contains(digits % 100) else { return groups[0] }
-            return String(format: "%d:%02d %@", digits / 100, digits % 100, groups[2].lowercased().hasPrefix("a") ? "AM" : "PM")
+            return String(format: "%d:%02d %@", digits / 100, digits % 100, suffix(groups[2]))
+        }
+        // "3 30 pm", "3.30pm", "10.30 AM" (how the recognizers sometimes write a time) → "3:30 PM". "3:30 p.m." is already fine.
+        text = transform(text, pattern: "(?i)\\b(1[0-2]|[1-9])[ .]([0-5][0-9])\\s*" + meridiem) { groups in
+            "\(groups[1]):\(groups[2]) \(suffix(groups[3]))"
         }
         let hours = "one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve"
         let minutes = "ten|fifteen|twenty|thirty|forty|forty five|forty-five|fifty"
@@ -28,7 +35,7 @@ public enum Formatting {
         let words = "zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand"
         text = transform(text, pattern: "(?i)\\b((?:\(words))(?:(?:[ -]+(?:\(words)))|(?: and (?=\(words))))*) dollars?\\b") { groups in
             guard let amount = number(groups[1]) else { return groups[0] }
-            return "$\(amount)"
+            return "$" + (amount >= 1000 ? amount.formatted(.number.grouping(.automatic).locale(Locale(identifier: "en_US"))) : "\(amount)")
         }
         // "300 dollars" (digits, as the on-device AI writes them) → "$300"
         text = text.replacingOccurrences(of: "(?i)\\b(\\d[\\d,]*(?:\\.\\d+)?) dollars?\\b", with: "\\$$1", options: .regularExpression)
@@ -56,7 +63,8 @@ public enum Formatting {
         var total = 0; var group = 0; var previous: Int?
         for word in tokens {
             if word == "hundred" {
-                guard (1...9).contains(group), previous != nil else { return nil }; group *= 100; previous = nil
+                // "three hundred", and "twelve hundred" as people say 1,200.
+                guard (1...99).contains(group), previous != nil, total == 0 || group < 10 else { return nil }; group *= 100; previous = nil
             } else if word == "thousand" {
                 guard group > 0, total == 0 else { return nil }; total = group * 1000; group = 0; previous = nil
             } else if let value = small[word] {
@@ -79,8 +87,8 @@ public enum Formatting {
 
 /// Hesitation sounds, shared by cleanup and by the live view that crosses them out.
 public enum Fillers {
-    /// um, umm, uh, uhh, uhm, er, erm, ah, hmm — any elongation.
-    public static let pattern = "(?i)\\b(?:u+m+|u+h+m*|e+r+m*|a+h+|h+m+)\\b"
+    /// um, umm, uh, uhh, uhm, er, erm, ah, hmm — any elongation. Never part of a hyphenated word ("mm-hmm", "uh-huh").
+    public static let pattern = "(?i)(?<![\\w-])(?:u+m+|u+h+m*|e+r+m*|a+h+|h+m+)(?![\\w-])"
     private static let regex = try! NSRegularExpression(pattern: pattern)
     /// Ranges of filler words in `text`, for display.
     public static func ranges(in text: String) -> [Range<String.Index>] {

@@ -161,5 +161,5 @@ These are competitive gaps, not blockers. Decide which to build before launch.
 
 1. ~~Pricing model~~ Decided: $9 one-time.
 2. Whether to support macOS 14/15 and Intel with a fallback recognizer, or keep macOS 26 and Apple silicon.
-3. Whether to add a third-party engine (Whisper or Parakeet) for more languages. CLAUDE.md currently defers this.
+3. ~~Whether to add a third-party engine~~ Decided 2026-10-20: Parakeet v3 via FluidAudio as the optional Accurate model, default on once downloaded (38% fewer word errors than Apple in [evals/engines.md](../evals/engines.md)). See [speech-engine-plan.md](speech-engine-plan.md).
 4. Merchant of record and installer format.

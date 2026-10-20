@@ -103,5 +103,54 @@
   "kind": "independent",
   "say": "Cut me some slack today and post the update in Slack when you react to the feedback.",
   "expect": "Cut me some slack today and post the update in Slack when you react to the feedback."
+ },
+ {
+  "id": 16,
+  "title": "Fast: one breath",
+  "kind": "independent",
+  "say": "So I talked to the design team and they want the new dashboard out before the end of the month, but honestly I think we need another week to test it properly.",
+  "expect": "So I talked to the design team and they want the new dashboard out before the end of the month, but honestly I think we need another week to test it properly."
+ },
+ {
+  "id": 17,
+  "title": "Fast: instructions for a coding agent",
+  "kind": "independent",
+  "say": "Refactor the auth module to use the new token service, add tests for the expired token case, and then open a pull request against main.",
+  "expect": "Refactor the auth module to use the new token service, add tests for the expired token case, and then open a pull request against main."
+ },
+ {
+  "id": 18,
+  "title": "Fast: your tools",
+  "kind": "independent",
+  "say": "Use ElevenLabs for the voiceover, render the clips in Seedance, pull the scraped data from Apify, and save the final cut to Google Drive.",
+  "expect": "Use ElevenLabs for the voiceover, render the clips in Seedance, pull the scraped data from Apify, and save the final cut to Google Drive."
+ },
+ {
+  "id": 19,
+  "title": "Fast: numbers and times",
+  "kind": "independent",
+  "say": "The call moved to four fifteen on Friday, the budget went up to twelve hundred dollars, and we need three more designers by March.",
+  "expect": "The call moved to 4:15 on Friday, the budget went up to $1,200, and we need three more designers by March."
+ },
+ {
+  "id": 20,
+  "title": "Fast: casual reply",
+  "kind": "independent",
+  "say": "Yeah no I get it, just send it over whenever you can and I'll take a look tonight, no rush at all.",
+  "expect": "Yeah, no, I get it, just send it over whenever you can and I'll take a look tonight, no rush at all."
+ },
+ {
+  "id": 21,
+  "title": "Fast: back-to-back sentences",
+  "kind": "continuous",
+  "say": "Okay, first, update the pricing page. [pause] Second, email the beta users about the new build. [pause] Third, book a call with the investors for next week.",
+  "expect": "Okay, first, update the pricing page. Second, email the beta users about the new build. Third, book a call with the investors for next week."
+ },
+ {
+  "id": 22,
+  "title": "Fast: run-on with names",
+  "kind": "independent",
+  "say": "I think we should push the launch to next Wednesday because the Supabase migration isn't done yet and the Vercel preview keeps failing on the image uploads.",
+  "expect": "I think we should push the launch to next Wednesday because the Supabase migration isn't done yet and the Vercel preview keeps failing on the image uploads."
  }
 ]

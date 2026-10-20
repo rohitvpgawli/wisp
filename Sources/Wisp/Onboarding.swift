@@ -39,6 +39,7 @@ struct OnboardingView: View {
     @ViewState private var askedAccessibility = false
     @ViewState private var resetNotice = ""
     @ViewState private var speech: SpeechAssets.State = .checking
+    @ObservedObject private var accurate = AccurateModel.shared
     @ViewState private var practice = ""
     @FocusState private var practiceFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -185,6 +186,10 @@ struct OnboardingView: View {
                 case .unsupported: Text("Unavailable").font(.system(size: 11)).foregroundStyle(.orange)
                 case .failed: Button("Try again") { Task { await downloadSpeech() } }.buttonStyle(SoftButtonStyle())
                 }
+            }
+            Divider().padding(.leading, 52)
+            row(icon: "sparkles", title: "Accurate model (optional)", detail: accurate.detail) {
+                AccurateModelControl(accurate: accurate)
             }
         }
         .task(id: model.languages) { await prepareSpeech() }

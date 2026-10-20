@@ -37,6 +37,13 @@ struct Sentence {
     private var setupTask: Task<Void, Error>?
     private var resultTasks: [Task<Void, Error>] = []
     private var lanes: [Lane] = []
+    /// The session's audio, kept only while the Accurate model is on, so it can re-read each sentence.
+    private var tape: SampleTape?
+    /// Audio seconds where the last final result ended, and where the previous sentence's audio was cut.
+    private var heardUntil = 0.0
+    private var cut = 0.0
+    /// Created at launch with the app's model, which is when the Accurate model should start loading.
+    init() { _ = AccurateModel.shared }
     /// The lane shown live; switches only when another language is clearly more confident.
     private var leader = 0
     private var generation = UUID()
@@ -45,8 +52,11 @@ struct Sentence {
     private(set) var isDownloadingAssets = false
     /// Present only when "Save recordings for troubleshooting" is on.
     private var diagnostics: DiagnosticsRecorder?
+    /// The log of a finished session, kept open so the app can record what it did with the last sentence.
+    /// The next start or cancel closes it.
+    private var finishedDiagnostics: DiagnosticsRecorder?
     /// Adds a line to the troubleshooting log for this session, if one is being kept.
-    func note(_ fields: [String: Any]) { diagnostics?.record(fields) }
+    func note(_ fields: [String: Any]) { (diagnostics ?? finishedDiagnostics)?.record(fields) }
     var onLevel: ((Double) -> Void)?
     /// Finalized text of the current utterance, then the volatile tail that may still change.
     var onText: ((String, String) -> Void)?
@@ -73,9 +83,11 @@ struct Sentence {
         }
         let native = await capture.inputFormat()
         guard native.sampleRate > 0, native.channelCount > 0 else { throw failure("No usable microphone input. Check your sound input in System Settings.") }
-        diagnostics?.close()
+        diagnostics?.close(); finishedDiagnostics?.close(); finishedDiagnostics = nil
         diagnostics = DiagnosticsRecorder.enabled ? DiagnosticsRecorder() : nil
-        let bridge = AudioBridge(maxBufferedSeconds: 90, diagnostics: diagnostics) { [weak self] level in
+        tape = AccurateModel.shared.isActive ? SampleTape() : nil
+        heardUntil = 0; cut = 0
+        let bridge = AudioBridge(maxBufferedSeconds: 90, diagnostics: diagnostics, tape: tape) { [weak self] level in
             Task { @MainActor in
                 guard self?.generation == token else { return }
                 self?.onLevel?(level)
@@ -153,6 +165,7 @@ struct Sentence {
                     diagnostics?.record(["event": "text", "locale": lane.locale, "final": result.isFinal, "text": text, "confidence": confidence ?? -1,
                                          "start": result.range.start.seconds, "duration": result.range.duration.seconds])
                     // A word or two at very low confidence is noise heard as speech (".2", a cough); leave it out.
+                    if result.isFinal { heardUntil = max(heardUntil, result.range.end.seconds) }
                     if result.isFinal, let confidence, confidence < Self.noiseConfidence, Usage.wordCount(text) <= 2 {
                         diagnostics?.record(["event": "dropped", "locale": lane.locale, "text": text, "confidence": confidence])
                         lane.provisional = ""; lane.live = nil
@@ -215,7 +228,11 @@ struct Sentence {
         let sentence = choose(includingVolatile: false)
         lanes.forEach { $0.advance() }
         publish()
-        return sentence
+        // Cut just past Apple's last final words: that's inside the pause, while a commit can come after the next words began.
+        let end = tape.map { heardUntil > cut ? min($0.seconds, heardUntil + 0.4) : $0.seconds } ?? 0
+        let refined = await refine(sentence, until: end)
+        guard session == generation else { throw CancellationError() }
+        return refined
     }
 
     /// Stops listening and returns the final utterance.
@@ -240,9 +257,28 @@ struct Sentence {
         guard session == generation else { throw CancellationError() }
         if let refused, lanes.allSatisfy({ ($0.current + $0.provisional).trimmingCharacters(in: .whitespaces).isEmpty }) { throw refused }
         analyzer = nil; resultTasks = []; setupTask = nil
-        let sentence = choose(includingVolatile: true)
-        diagnostics?.close(); diagnostics = nil
+        let sentence = await refine(choose(includingVolatile: true), until: tape?.seconds ?? 0)
+        guard session == generation else { throw CancellationError() }
+        tape = nil
+        diagnostics?.closeAudio(); finishedDiagnostics = diagnostics; diagnostics = nil
         return sentence
+    }
+    /// With the Accurate model on, Parakeet re-reads the sentence's audio (from the previous cut to `end`) and
+    /// `EngineChoice` decides whose words to use. Apple's words stand when Parakeet is off, slow, unsure or unsupported.
+    private func refine(_ sentence: Sentence, until end: Double) async -> Sentence {
+        guard let tape else { return sentence }
+        let audio = tape.take(from: cut, to: end)
+        cut = max(cut, end)
+        guard AccurateModel.shared.isActive, EngineChoice.supports(locale: sentence.locale) else { return sentence }
+        let seconds = Double(audio.count) / tape.rate
+        let started = Date()
+        let reading = await AccurateModel.shared.transcribe(audio, sampleRate: tape.rate, timeout: .milliseconds(400 + Int(seconds * 30)))
+        let choice = EngineChoice.pick(apple: sentence.text, accurate: reading?.text, confidence: reading?.confidence ?? 0)
+        note(["event": "accurate", "apple": sentence.text, "accurate": reading?.text ?? NSNull(), "confidence": reading?.confidence ?? -1,
+              "seconds": (seconds * 100).rounded() / 100, "ms": Int(Date().timeIntervalSince(started) * 1000), "used": choice.source.rawValue])
+        var refined = sentence
+        refined.text = choice.text
+        return refined
     }
     /// The most confident language's version of the current sentence.
     private func choose(includingVolatile: Bool) -> Sentence {
@@ -257,7 +293,9 @@ struct Sentence {
     func cancel() {
         diagnostics?.record(["event": "cancel"])
         diagnostics?.close(); diagnostics = nil
+        finishedDiagnostics?.close(); finishedDiagnostics = nil
         generation = UUID()
+        tape = nil
         if let capture { Task { await capture.stop() } }
         capture = nil
         bridge?.close(); bridge = nil
@@ -289,8 +327,9 @@ private final class AudioBridge: @unchecked Sendable {
     private var continuation: AsyncStream<AnalyzerInput>.Continuation?
     private var closed = false
     private let diagnostics: DiagnosticsRecorder?
-    init(maxBufferedSeconds: Double, diagnostics: DiagnosticsRecorder?, onLevel: @escaping @Sendable (Double) -> Void) {
-        self.maxBufferedSeconds = maxBufferedSeconds; self.diagnostics = diagnostics; self.onLevel = onLevel
+    private let tape: SampleTape?
+    init(maxBufferedSeconds: Double, diagnostics: DiagnosticsRecorder?, tape: SampleTape?, onLevel: @escaping @Sendable (Double) -> Void) {
+        self.maxBufferedSeconds = maxBufferedSeconds; self.diagnostics = diagnostics; self.tape = tape; self.onLevel = onLevel
     }
     func accept(_ source: AVAudioPCMBuffer) {
         meter(source)
@@ -337,6 +376,7 @@ private final class AudioBridge: @unchecked Sendable {
         }
         guard output.frameLength > 0 else { return }
         diagnostics?.write(output)
+        tape?.append(output)
         continuation.yield(AnalyzerInput(buffer: output))
     }
     private func meter(_ source: AVAudioPCMBuffer) {
@@ -358,6 +398,36 @@ private final class AudioBridge: @unchecked Sendable {
             memcpy(dst, src, Int(min(from.mDataByteSize, to.mDataByteSize)))
         }
         return copy
+    }
+}
+
+/// The session's audio exactly as the analyzer heard it, as mono floats, so the Accurate model reads the same timeline
+/// that Apple's result ranges refer to. Audio before the last cut is let go.
+private final class SampleTape: @unchecked Sendable {
+    private let lock = NSLock()
+    private var samples: [Float] = []
+    /// Samples already let go, before `samples[0]`.
+    private var released = 0
+    private var sampleRate = 16_000.0
+    var rate: Double { lock.lock(); defer { lock.unlock() }; return sampleRate }
+    var seconds: Double { lock.lock(); defer { lock.unlock() }; return Double(released + samples.count) / sampleRate }
+    func append(_ buffer: AVAudioPCMBuffer) {
+        let frames = Int(buffer.frameLength)
+        lock.lock(); defer { lock.unlock() }
+        sampleRate = buffer.format.sampleRate
+        if let floats = buffer.floatChannelData?[0] {
+            samples.append(contentsOf: UnsafeBufferPointer(start: floats, count: frames))
+        } else if let ints = buffer.int16ChannelData?[0] {
+            samples.append(contentsOf: UnsafeBufferPointer(start: ints, count: frames).map { Float($0) / 32_768 })
+        }
+    }
+    /// The audio from `start` to `end` seconds. Everything before `end` is let go.
+    func take(from start: Double, to end: Double) -> [Float] {
+        lock.lock(); defer { lock.unlock() }
+        let from = max(0, Int(start * sampleRate) - released), to = min(samples.count, max(0, Int(end * sampleRate) - released))
+        let piece = from < to ? Array(samples[from..<to]) : []
+        samples.removeFirst(to); released += to
+        return piece
     }
 }
 

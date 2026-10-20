@@ -573,6 +573,7 @@ struct SavedState: Codable {
             do {
                 let sentence = try await speech.finish()
                 let raw = sentence.text; lastLocale = sentence.locale
+                speech.note(["event": "raw", "text": raw, "locale": sentence.locale, "final": true])
                 guard token == session, phase == .finishing else { return }
                 watchdog?.cancel()
                 if continuous && VoiceCommands.isUndo(raw) {

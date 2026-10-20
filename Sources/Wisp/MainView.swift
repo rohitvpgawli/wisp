@@ -212,6 +212,8 @@ struct MainView: View {
                     }.padding(16)
                 }
                 Divider()
+                AccurateModelRow()
+                Divider()
                 HStack {
                     settingDescription("Shortcut", "Press to dictate, or hold to talk.")
                     Spacer()
@@ -284,7 +286,10 @@ struct MainView: View {
                 settingToggle("Launch at login", "Ready whenever you open your Mac.", value: Binding(get: { launchAtLogin }, set: setLaunchAtLogin))
             }
             if !systemNotice.isEmpty { Text(systemNotice).font(.system(size: 11)).foregroundStyle(.secondary) }
-            Text("English · Apple silicon · On-device processing").font(.system(size: 10)).foregroundStyle(.tertiary)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("English · Apple silicon · On-device processing")
+                Text("Accurate model: NVIDIA Parakeet TDT 0.6B v3 (CC BY 4.0), run with FluidAudio (Apache 2.0).")
+            }.font(.system(size: 10)).foregroundStyle(.tertiary)
         }
     }
     func settingsGroup<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {

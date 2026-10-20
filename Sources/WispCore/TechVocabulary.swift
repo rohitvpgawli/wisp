@@ -22,7 +22,7 @@ public enum TechVocabulary {
         "Cassandra", "DynamoDB", "Neo4j", "Pinecone", "Weaviate", "Algolia", "Auth0", "Okta", "Clerk", "Stripe",
         "PayPal", "Plaid", "Brex", "Ramp", "Retool", "Bubble", "Replit", "CodeSandbox", "StackBlitz", "Copilot",
         "OpenAI", "ChatGPT", "Anthropic", "Claude", "Gemini", "Mistral", "Llama", "Perplexity", "Midjourney",
-        "Cohere", "Groq", "Ollama", "LangChain", "LlamaIndex", "Wisp",
+        "Cohere", "Groq", "Ollama", "LangChain", "LlamaIndex", "Wisp", "ElevenLabs", "Apify", "Seedance",
         // Apple platform
         "macOS", "iOS", "iPadOS", "watchOS", "visionOS", "tvOS", "Xcode", "SwiftUI", "UIKit", "AppKit", "TestFlight",
         "CocoaPods", "iCloud", "iPhone", "iPad", "MacBook", "AirPods",
@@ -84,7 +84,9 @@ public enum TechVocabulary {
         ("in swift", "in Swift"), ("rust code", "Rust code"), ("in rust", "in Rust"), ("go code", "Go code"),
         ("stripe checkout", "Stripe checkout"), ("in stripe", "in Stripe"), ("claude code", "Claude Code"),
         ("y combinator", "Y Combinator"), ("super base", "Supabase"), ("superbase", "Supabase"), ("versel", "Vercel"),
-        ("versal", "Vercel"), ("hiroku", "Heroku"), ("series a", "Series A"),
+        ("versal", "Vercel"), ("versell", "Vercel"), ("versale", "Vercel"), ("warcell", "Vercel"), ("worcel", "Vercel"),
+        ("worcell", "Vercel"), ("hiroku", "Heroku"), ("eleven labs", "ElevenLabs"), ("11 labs", "ElevenLabs"),
+        ("11labs", "ElevenLabs"), ("seed dance", "Seedance"), ("series a", "Series A"),
         ("series b", "Series B"), ("app store", "App Store"), ("play store", "Play Store"),
     ]
 

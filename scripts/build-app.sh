@@ -20,6 +20,9 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Wisp"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"   # regenerate with scripts/make-icon.sh
+cp Resources/ThirdPartyNotices.txt "$APP/Contents/Resources/"      # FluidAudio's Apache licence and the Parakeet model's CC BY 4.0 credit
+# FluidAudio's resource bundle (its Bundle.module looks in Contents/Resources). Wisp's code paths don't read it; it's there so nothing can trap.
+cp -R "$(dirname "$BIN")/FluidAudio_FluidAudio.bundle" "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

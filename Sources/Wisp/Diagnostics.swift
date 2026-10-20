@@ -52,9 +52,14 @@ final class DiagnosticsRecorder: @unchecked Sendable {
         guard let data = try? JSONSerialization.data(withJSONObject: line, options: [.sortedKeys]) else { return }
         events?.write(data); events?.write(Data("\n".utf8))
     }
-    func close() {
+    /// Ends the recording but keeps the event log open.
+    func closeAudio() {
         lock.lock(); defer { lock.unlock() }
         audio = nil   // AVAudioFile finalizes on release.
+    }
+    func close() {
+        lock.lock(); defer { lock.unlock() }
+        audio = nil
         try? events?.close(); events = nil
     }
     private static func prune() {

@@ -1,0 +1,58 @@
+import Foundation
+
+/// Which recognizer's words become the sentence. Apple's recognizer streams the live text and finds the pauses;
+/// when the Accurate model (Parakeet) is installed it re-reads each finished sentence, and its words win unless
+/// there is a reason to distrust them. Apple's words are the fallback, so turning it on can never lose a sentence.
+public enum EngineChoice {
+    /// Languages Parakeet v3 transcribes (25 European languages). Others, such as Hindi or `mul-IN`, stay with Apple.
+    public static let languages: Set<String> = ["bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it",
+                                                "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk"]
+    /// A short reading Parakeet isn't sure of is noise, like the silence after the last sentence. Its scores run higher
+    /// than Apple's (whose bar is 0.4 for up to two words), so the bar is higher too. Tuned on `scripts/eval.py --engine compare`.
+    public static let noiseConfidence = 0.7
+    public static let noiseWords = 3
+
+    /// Whether Parakeet should read a sentence in this language (BCP-47, e.g. "en-US").
+    public static func supports(locale: String) -> Bool {
+        guard let code = locale.split(whereSeparator: { $0 == "-" || $0 == "_" }).first?.lowercased() else { return false }
+        return languages.contains(code) && !locale.lowercased().hasPrefix("mul")
+    }
+
+    public enum Source: String { case apple, accurate }
+
+    /// The sentence to use. `accurate` is nil when Parakeet wasn't asked or didn't answer in time.
+    public static func pick(apple: String, accurate: String?, confidence: Double) -> (text: String, source: Source) {
+        guard let accurate else { return (apple, .apple) }
+        let cleaned = withoutFillers(accurate)
+        let words = Usage.wordCount(cleaned), appleWords = Usage.wordCount(apple)
+        if words == 0 { return (apple, .apple) }
+        if words <= noiseWords && confidence < noiseConfidence { return (apple, .apple) }
+        // Parakeet has dropped a whole clause on a long piece; never trade Apple's words for a much shorter reading.
+        if appleWords >= 4 && words * 2 < appleWords { return (apple, .apple) }
+        // Apple's later sentences begin with a space; keep it so joining behaves the same.
+        let lead = String(apple.prefix(while: \.isWhitespace))
+        return (lead + cleaned, .accurate)
+    }
+
+    /// Apple's recognizer drops "um" and "uh" itself, so every cleanup level was built on text without them.
+    /// Parakeet keeps them; take them out, with the comma that often follows.
+    public static func withoutFillers(_ text: String) -> String {
+        // A sentence that began with a filler mid-text starts with a capital: "Good. Uh grab coffee" → "Good. Grab coffee".
+        var result = text
+        let opening = try! NSRegularExpression(pattern: "([.!?]\\s+)" + Fillers.pattern.replacingOccurrences(of: "(?i)", with: "(?i:") + ")[,\\s]+([a-z])")
+        for match in opening.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+            guard let whole = Range(match.range, in: result), let end = Range(match.range(at: 1), in: text), let letter = Range(match.range(at: 2), in: text) else { continue }
+            result.replaceSubrange(whole, with: text[end] + text[letter].uppercased())
+        }
+        result = result.replacingOccurrences(of: Fillers.pattern + ",?", with: "", options: .regularExpression)
+        result = result.replacingOccurrences(of: " {2,}", with: " ", options: .regularExpression)
+            .replacingOccurrences(of: " ([,.!?])", with: "$1", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        // A sentence that began with a filler starts with a capital again.
+        if let first = result.first, first.isLowercase, let original = text.trimmingCharacters(in: .whitespaces).first, original.isLetter,
+           text.trimmingCharacters(in: .whitespaces).range(of: "^" + Fillers.pattern, options: .regularExpression) != nil {
+            result = first.uppercased() + result.dropFirst()
+        }
+        return result
+    }
+}
