@@ -39,26 +39,40 @@ public enum MeetingNotes {
     }
 
     /// On a call through the Mac's speakers the microphone hears the other side too, so their words come back as "You"
-    /// a moment later. A "You" line is that echo when it starts while an "Others" line is being said (from 2 s before it
-    /// to its estimated end) and at least 60% of its words are in that line. Lines under three words are kept: "Yes." is
-    /// as likely to be a reply.
+    /// at the same moment. A "You" line is that echo when it starts while an "Others" line is being said (from 2 s before
+    /// it to its estimated end) and at least 60% of its words are in that line. A line of one or two words ("No.") is an
+    /// echo only when the other side said the same words within a second; otherwise it's a reply.
     public static func withoutEcho(_ lines: [Line]) -> [Line] {
-        let others = lines.filter { $0.speaker == .them }.map { (line: $0, words: Set(normalized($0.text))) }
+        let others = lines.filter { $0.speaker == .them }
         guard !others.isEmpty else { return lines }
-        return lines.filter { line in
-            guard line.speaker == .me else { return true }
-            let mine = normalized(line.text)
-            guard mine.count >= 3 else { return true }
-            return !others.contains { other in
-                let end = other.line.start + 3 + 0.5 * Double(other.words.count)
-                guard line.start >= other.line.start - 2, line.start <= end else { return false }
-                return Double(mine.filter(other.words.contains).count) / Double(mine.count) >= 0.6
-            }
+        return lines.filter { $0.speaker != .me || !isEcho($0, of: others) }
+    }
+
+    /// Whether a "You" line repeats one of these "Others" lines (see `withoutEcho`).
+    public static func isEcho(_ line: Line, of others: [Line]) -> Bool {
+        let mine = normalized(line.text)
+        guard !mine.isEmpty else { return false }
+        return others.contains { other in
+            let theirs = normalized(other.text)
+            if mine.count < 3 { return mine == theirs && abs(line.start - other.start) <= 1 }
+            let end = other.start + 3 + 0.5 * Double(theirs.count)
+            guard line.start >= other.start - 2, line.start <= end else { return false }
+            let words = Set(theirs)
+            return Double(mine.filter(words.contains).count) / Double(mine.count) >= 0.6
         }
     }
 
+    /// Whether words still being recognized on the microphone are the other side's, heard through the speakers:
+    /// most of them (60%) are in what the other side is saying now or just said.
+    public static func echoes(_ live: String, of others: [String]) -> Bool {
+        let mine = normalized(live)
+        let words = Set(others.flatMap(normalized))
+        guard !mine.isEmpty, !words.isEmpty else { return false }
+        return Double(mine.filter(words.contains).count) / Double(mine.count) >= 0.6
+    }
+
     /// Lowercased words without punctuation, with "1st" … "9th" read as words, for comparing two hearings of one sentence.
-    static func normalized(_ text: String) -> [String] {
+    public static func normalized(_ text: String) -> [String] {
         let ordinals = ["1st": "first", "2nd": "second", "3rd": "third", "4th": "fourth", "5th": "fifth", "6th": "sixth", "7th": "seventh", "8th": "eighth", "9th": "ninth"]
         return text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "'" }).map { ordinals[String($0)] ?? String($0) }
     }

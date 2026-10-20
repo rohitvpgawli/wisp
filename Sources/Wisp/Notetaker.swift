@@ -71,8 +71,30 @@ import WispCore
     private var importTask: Task<Void, Never>?
     /// Set by `Model`, which ends any dictation first: a recording file dropped on the widget.
     var onImport: ((URL) -> Void)?
+    /// Set by `Model`: "Take notes" on the offer that appears when a call app starts using the microphone.
+    var onStartFromCall: (() -> Void)?
+    private let calls = CallWatch()
+    private let offer = CallOffer()
+    /// The calendar event happening when the meeting started, if the person turned that on.
+    private var meetingEvent: MeetingEvent.Event?
 
-    init() { restoreDraft() }
+    init() { restoreDraft(); watchCalls() }
+
+    /// Offers to take notes when a call starts, unless notes are already running or a draft is waiting.
+    private func watchCalls() {
+        #if DEBUG
+        if let folder = UserDefaults.standard.string(forKey: "WispSnapshotCallOffer") { CallOffer.snapshot(to: folder); exit(0) }
+        #endif
+        calls.onStart = { [weak self] app, id in
+            guard let self, !self.isBusy, !self.hasDraft else { return }
+            self.offer.show(app: app, bundleID: id) { [weak self] in
+                guard let self, !self.isBusy, !self.hasDraft else { return }
+                self.onStartFromCall?()
+            }
+        }
+        calls.onEnd = { [weak self] app in if self?.offer.app == app { self?.offer.hide() } }
+        calls.start()
+    }
 
 
     private func say(_ text: String) {
@@ -106,9 +128,9 @@ import WispCore
 
     func start(languages: [String], microphoneUID: String) async {
         guard !isBusy, !hasDraft else { return }
-        dismissal?.cancel()
+        dismissal?.cancel(); offer.hide()
         let token = UUID(); self.token = token
-        lines = []; live = [:]; writing = ""; problem = nil; missingOthers = false; draft = nil; levels.reset(); importedFile = nil
+        lines = []; live = [:]; writing = ""; problem = nil; missingOthers = false; draft = nil; levels.reset(); importedFile = nil; meetingEvent = nil
         state = .starting("Starting notetaker…")
         do {
             guard await AVCaptureDevice.requestAccess(for: .audio) else {
@@ -124,6 +146,7 @@ import WispCore
             guard self.token == token else { return }
             let clock = ProcessInfo.processInfo.systemUptime
             startedAt = Date()
+            meetingEvent = MeetingCalendar.event(at: startedAt)
             let folder = Self.meetingsFolder.appendingPathComponent(Self.stamp(startedAt))
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             session = folder
@@ -183,6 +206,7 @@ import WispCore
         systemAudio?.stop(); systemAudio = nil
         for lane in lanes { await lane.finish() }
         lanes = []; live = [:]
+        settleHeld(force: true); release?.cancel(); release = nil
         guard self.token == token, let session else { return }
         await reread(session, token: token)
         guard self.token == token else { return }
@@ -198,7 +222,9 @@ import WispCore
         guard EngineChoice.supports(locale: locale.identifier(.bcp47)), await AccurateModel.shared.readyIfOn(), self.token == token else { return }
         var result: [MeetingNotes.Line] = []
         var sides: [[String: Any]] = []
-        for (speaker, name) in [(MeetingNotes.Speaker.me, "You.m4a"), (.them, "Others.m4a")] {
+        // Others first: their timed words tell which of the microphone's words are the speakers' echo.
+        var othersWords: [EngineChoice.Word] = []
+        for (speaker, name) in [(MeetingNotes.Speaker.them, "Others.m4a"), (.me, "You.m4a")] {
             let apple = lines.filter { $0.speaker == speaker }
             let file = folder.appendingPathComponent(name)
             // A side that heard nothing (the tap is silent when nothing plays) has no recording worth reading.
@@ -207,7 +233,8 @@ import WispCore
             let started = Date()
             let words = await AccurateModel.shared.words(in: file)
             guard self.token == token else { return }
-            let accurate = words.map { EngineChoice.lines($0, speaker: speaker) }
+            if speaker == .them { othersWords = words ?? [] }
+            let accurate = words.map { EngineChoice.lines($0, speaker: speaker, echoOf: speaker == .me ? othersWords : []) }
             let choice = EngineChoice.side(apple: apple, accurate: accurate)
             Log.speech.notice("Meeting side \(speaker.rawValue, privacy: .public): \(choice.source.rawValue, privacy: .public) lines (\(choice.lines.count, privacy: .public); Apple had \(apple.count, privacy: .public))")
             result += choice.lines
@@ -225,7 +252,7 @@ import WispCore
         let name = url.lastPathComponent
         dismissal?.cancel()
         let token = UUID(); self.token = token
-        lines = []; live = [:]; writing = ""; problem = nil; missingOthers = false; draft = nil; levels.reset(); importedFile = name
+        lines = []; live = [:]; writing = ""; problem = nil; missingOthers = false; draft = nil; levels.reset(); importedFile = name; meetingEvent = nil
         state = .transcribing(file: name, percent: 0); expanded = true
         let task = Task { await runImport(url, languages: languages, token: token) }
         importTask = task
@@ -330,7 +357,7 @@ import WispCore
             removeSession(); expanded = source != nil
             show(.failed(source.map { "No speech was found in “\($0)”, so there are no notes." } ?? "Nothing was heard, so there are no notes."), for: 5); return
         }
-        let notes = await NotesWriter.write(transcript, locale: locale, speakers: source == nil) { [weak self] text in
+        let notes = await NotesWriter.write(transcript, locale: locale, speakers: source == nil, context: meetingEvent.map(MeetingEvent.context)) { [weak self] text in
             guard let self, self.token == token else { return }
             self.writing = text
         }
@@ -340,7 +367,7 @@ import WispCore
         let audio = await audio()
         guard self.token == token else { return }
         draft = Draft(folder: session.lastPathComponent, startedAt: startedAt, duration: duration,
-                      title: MeetingNotes.title(topic: notes?.title ?? source.map(MeetingImport.topic) ?? "", date: startedAt),
+                      title: MeetingNotes.title(topic: meetingEvent?.title ?? notes?.title ?? source.map(MeetingImport.topic) ?? "", date: startedAt),
                       document: MeetingNotes.document(notes: notes ?? .init(), transcript: transcript, notice: notices.isEmpty ? nil : notices.joined(separator: " ")), audio: audio)
         saveDraftNow()
         state = .review
@@ -446,7 +473,54 @@ import WispCore
         guard self.token == token else { return }
         live[line.speaker] = ""
         guard MeetingNotes.words(line.text) > 0 else { return }
+        // Through the Mac's speakers the microphone hears the other side, and its copy can finish first. Hold "You"
+        // lines while the Mac plays sound until it's clear they aren't that echo, so it never flashes up in the widget.
+        if line.speaker == .me, levels.othersPlaying {
+            held.append((line, Date()))
+            if release == nil { release = Task { await releaseHeld(token: token) } }
+            return
+        }
         lines.append(line)
+        if line.speaker == .them { settleHeld(force: false) }
+    }
+
+    /// "You" lines waiting to be told apart from the other side's echo, with when they arrived.
+    private var held: [(line: MeetingNotes.Line, at: Date)] = []
+    private var release: Task<Void, Never>?
+    /// How long a held line waits for the other side's matching line; longer while the other side is still saying it.
+    static let echoHold: TimeInterval = 3
+    static let echoHoldLimit: TimeInterval = 8
+
+    private func releaseHeld(token: UUID) async {
+        while !held.isEmpty, self.token == token {
+            try? await Task.sleep(for: .milliseconds(400))
+            guard self.token == token else { break }
+            settleHeld(force: false)
+        }
+        release = nil
+    }
+
+    /// Drops held lines that turn out to be the other side's echo and shows the rest once they've waited long enough.
+    private func settleHeld(force: Bool) {
+        let others = lines.filter { $0.speaker == .them }
+        let now = Date()
+        held.removeAll { item in
+            if MeetingNotes.isEcho(item.line, of: others) { return true }
+            let age = now.timeIntervalSince(item.at)
+            let stillSaying = MeetingNotes.echoes(item.line.text, of: [live[.them] ?? ""]) && age < Self.echoHoldLimit
+            guard force || (age >= Self.echoHold && !stillSaying) else { return false }
+            lines.append(item.line)
+            return true
+        }
+    }
+
+    /// What a side is saying right now, for the widget. The microphone's copy of the other side, heard through the
+    /// speakers, is left out: it's the same words, and they show under "Others".
+    func liveText(_ speaker: MeetingNotes.Speaker) -> String {
+        let text = live[speaker] ?? ""
+        guard speaker == .me, !text.isEmpty, levels.othersPlaying else { return text }
+        let recent = [live[.them] ?? ""] + lines.filter { $0.speaker == .them }.suffix(2).map(\.text)
+        return MeetingNotes.echoes(text, of: recent) ? "" : text
     }
 
     private func teardown() {
@@ -456,6 +530,7 @@ import WispCore
         microphone = nil
         systemAudio?.stop(); systemAudio = nil
         lanes.forEach { $0.cancel() }; lanes = []
+        held = []; release?.cancel(); release = nil
     }
 
     private func removeSession() {
@@ -547,7 +622,8 @@ import WispCore
     static let chunkWords = 1400
 
     /// `progress` receives the notes as they're written (or a status line while a long meeting is condensed).
-    static func write(_ transcript: [String], locale: Locale, speakers: Bool = true, progress: @escaping (String) -> Void = { _ in }) async -> MeetingNotes.Notes? {
+    /// `context` is the calendar event's line (`MeetingEvent.context`), when there is one.
+    static func write(_ transcript: [String], locale: Locale, speakers: Bool = true, context: String? = nil, progress: @escaping (String) -> Void = { _ in }) async -> MeetingNotes.Notes? {
         let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
         guard model.availability == .available, model.supportsLocale(locale) else { return nil }
         do {
@@ -565,7 +641,8 @@ import WispCore
             }
             let session = LanguageModelSession(model: model, instructions: instructions(speakers: speakers))
             var reply = ""
-            for try await snapshot in session.streamResponse(to: "Transcript:\n\(material.joined(separator: "\n"))", options: options) {
+            let about = context.map { "\($0) Use it for the topic and to spell names; not everyone invited spoke.\n" } ?? ""
+            for try await snapshot in session.streamResponse(to: about + "Transcript:\n\(material.joined(separator: "\n"))", options: options) {
                 reply = snapshot.content
                 progress(reply)
             }
@@ -859,8 +936,15 @@ enum Recording {
 /// Speaking levels for the widget's meters, 0…1, per side.
 @MainActor final class MeetingLevels: ObservableObject {
     @Published private(set) var values: [MeetingNotes.Speaker: Double] = [:]
-    func set(_ level: Double, for speaker: MeetingNotes.Speaker) { if abs((values[speaker] ?? 0) - level) > 0.02 { values[speaker] = level } }
-    func reset() { values = [:] }
+    /// When each side last carried sound (above about -48 dBFS). Not published: only the echo checks read it.
+    private var lastSound: [MeetingNotes.Speaker: Date] = [:]
+    func set(_ level: Double, for speaker: MeetingNotes.Speaker) {
+        if level > 0.15 { lastSound[speaker] = Date() }
+        if abs((values[speaker] ?? 0) - level) > 0.02 { values[speaker] = level }
+    }
+    func reset() { values = [:]; lastSound = [:] }
+    /// The Mac played sound in the last two seconds, so the microphone may be hearing it through the speakers.
+    var othersPlaying: Bool { lastSound[.them].map { Date().timeIntervalSince($0) < 2 } ?? false }
 }
 
 extension MeetingFeed {

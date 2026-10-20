@@ -155,6 +155,8 @@ These are competitive gaps, not blockers. Decide which to build before launch.
 | Custom shortcut with F-keys | Partial | `Shortcut` validation exists. Confirm F-keys are accepted. |
 | Hold-to-talk and toggle | Done | Both supported. |
 | Notetaker (meetings) | Done | Ships in the same $9 product. |
+| Offer notes when a call starts | Built (2026-10-20) | `CallWatch` + `CallOffer`; verify with FaceTime, Meet in Safari/Chrome, Zoom and Teams. |
+| Note titles from the calendar | Built (2026-10-20) | `MeetingCalendar`, off by default; verify the permission prompt, a denial, and an event with invitees. |
 | Side utility (coding agents, sticky notes) | Deferred | See [docs/side-utility-prd.md](side-utility-prd.md). Shelve until dictation sells. |
 
 ## 9. Decisions needed from you

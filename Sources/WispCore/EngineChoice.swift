@@ -74,14 +74,26 @@ extension EngineChoice {
     /// A pause this long ends a transcript line even without a full stop, so the other side's words can fall between.
     public static let lineGap = 1.2
 
+    /// How far apart the same word can be on both sides and still be the microphone hearing the speakers. Both sides are
+    /// misheard differently, so it allows for a word recognized a little earlier or later (seen live: 0.7–1.0 s).
+    public static let echoWindow = 1.5
+
     /// Parakeet's reading of one side of a recording as transcript lines: one per sentence (or per stretch of speech
-    /// between pauses), fillers out, and short unsure lines left out as noise, like a cough or the far side's echo.
-    public static func lines(_ words: [Word], speaker: MeetingNotes.Speaker) -> [MeetingNotes.Line] {
+    /// between pauses), fillers out, and short unsure lines left out as noise, like a cough.
+    /// `echoOf` is the other side's words: a line is the microphone hearing them through the speakers when most of its
+    /// words (60%) were said there at the same moment (`echoWindow`). A reply comes after the other side stops, so it stays.
+    public static func lines(_ words: [Word], speaker: MeetingNotes.Speaker, echoOf other: [Word] = []) -> [MeetingNotes.Line] {
         var lines: [MeetingNotes.Line] = []
         var current: [Word] = []
+        let theirs = other.map { (word: MeetingNotes.normalized($0.text).joined(), start: $0.start) }
+        func echoed(_ word: Word) -> Bool {
+            let text = MeetingNotes.normalized(word.text).joined()
+            return !text.isEmpty && theirs.contains { $0.word == text && abs($0.start - word.start) <= echoWindow }
+        }
         func close() {
             defer { current = [] }
             guard let first = current.first else { return }
+            if !theirs.isEmpty, Double(current.filter(echoed).count) / Double(current.count) >= 0.6 { return }
             let text = withoutFillers(current.map(\.text).joined(separator: " "))
             let count = Usage.wordCount(text)
             let confidence = current.map(\.confidence).reduce(0, +) / Double(current.count)

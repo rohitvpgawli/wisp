@@ -195,7 +195,8 @@ struct NotesWidgetView: View {
                         if notetaker.importedFile != nil { recorded(line.text, at: line.start) } else { turn(line.speaker, line.text, at: line.start, live: false) }
                     }
                     ForEach([MeetingNotes.Speaker.me, .them], id: \.self) { speaker in
-                        if let text = notetaker.live[speaker], !text.isEmpty { turn(speaker, text, at: nil, live: true) }
+                        let text = notetaker.liveText(speaker)
+                        if !text.isEmpty { turn(speaker, text, at: nil, live: true) }
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
@@ -358,18 +359,18 @@ struct GhostButtonStyle: ButtonStyle {
 }
 
 /// Takes typing (title and notes) without activating Wisp, so the meeting app keeps focus until you click in.
-private final class NotesPanel: NSPanel {
+final class NotesPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 }
 
-private final class NotesHostingView<Content: View>: NSHostingView<Content> {
+final class NotesHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 /// A clear window lets clicks through any fully transparent pixel, and glass between lines of text can be exactly that.
 /// A barely-there fill over the rounded shape makes every point of the widget take the click.
-private final class HitView: NSView {
+final class HitView: NSView {
     var radius: CGFloat = 0 { didSet { layer?.cornerRadius = radius } }
     override init(frame: NSRect) {
         super.init(frame: frame)

@@ -251,7 +251,31 @@ let echoCall: [MeetingNotes.Line] = [.init(speaker: .me, start: 8.2, text: "Elon
     .init(speaker: .me, start: 44.5, text: "My first guess is the man who made electric cars a thing and is working on reusable rocket."),
     .init(speaker: .me, start: 50, text: "Yes, exactly."), .init(speaker: .me, start: 52, text: "I think it's Elon Musk, honestly.")]
 check("The microphone's echo of the other side is dropped", MeetingNotes.withoutEcho(echoCall).map { "\($0.speaker.rawValue) \(Int($0.start))" }.joined(separator: ", "), "You 8, Others 44, You 50, You 52")
+let shortEcho: [MeetingNotes.Line] = [.init(speaker: .them, start: 24.0, text: "No."), .init(speaker: .me, start: 24.2, text: "No."),
+    .init(speaker: .them, start: 30.0, text: "Do you work weekends?"), .init(speaker: .me, start: 33.0, text: "No.")]
+check("A short echo is dropped, a short reply is kept", MeetingNotes.withoutEcho(shortEcho).map { "\($0.speaker.rawValue) \(Int($0.start))" }.joined(separator: ", "), "Others 24, Others 30, You 33")
+check("Live words that repeat the other side are an echo", String(MeetingNotes.echoes("well I'm so thrilled you're", of: ["Well, I'm so thrilled you're here", ""])), "true")
+check("Live words of your own are not", String(MeetingNotes.echoes("I think we should ship it", of: ["Well, I'm so thrilled you're here"])), "false")
 check("Without the other side, nothing is an echo", String(MeetingNotes.withoutEcho(echoCall.filter { $0.speaker == .me }).count), "4")
+let videoWords = [("You", 40.3, 40.5), ("really", 40.5, 40.7), ("do.", 40.8, 41.0), ("Yeah,", 41.9, 42.0), ("you", 42.1, 42.2), ("like", 42.3, 42.5), ("laughing.", 42.5, 42.9),
+                  ("Do", 50.0, 50.2), ("you", 50.2, 50.3), ("agree?", 50.3, 50.7)]
+    .map { EngineChoice.Word(text: $0.0, start: $0.1, end: $0.2, confidence: 0.9) }
+let micWords = [("You", 41.0, 41.2), ("like", 41.3, 41.5), ("I", 41.6, 41.7), ("do.", 41.8, 42.0), ("I", 52.0, 52.1), ("do.", 52.2, 52.4)]
+    .map { EngineChoice.Word(text: $0.0, start: $0.1, end: $0.2, confidence: 0.9) }
+check("Words heard at the same moment as the other side's are echo; a later reply is kept",
+      EngineChoice.lines(micWords, speaker: .me, echoOf: videoWords).map(\.text).joined(separator: " | "), "I do.")
+// Offering notes when a call starts
+check("Call apps by their microphone process", ["us.zoom.xos", "com.microsoft.teams2", "com.apple.avconferenced", "com.google.Chrome.helper", "com.apple.WebKit.GPU", "studio.wisp.mac", "com.apple.CoreSpeech", ""]
+    .map { CallApps.name(forBundleID: $0) ?? "-" }.joined(separator: ","), "Zoom,Teams,FaceTime,Chrome,Safari,-,-,-")
+check("The offer's question", CallApps.question(app: "Zoom") + " / " + CallApps.question(app: "Chrome"), "Zoom call? / A call in Chrome?")
+let nine = Date(timeIntervalSince1970: 1_800_000_000)
+let events = [MeetingEvent.Event(title: "Focus time", start: nine - 3600, end: nine + 3600),
+              MeetingEvent.Event(title: "Launch sync", start: nine + 300, end: nine + 2100, attendees: ["Priya", "Alex"]),
+              MeetingEvent.Event(title: "Holiday", start: nine - 86_400, end: nine + 86_400, allDay: true),
+              MeetingEvent.Event(title: "Later", start: nine + 3600, end: nine + 5400, attendees: ["Sam"])]
+check("The meeting is the event with people, under way or starting soon", MeetingEvent.pick(events, at: nine)?.title ?? "-", "Launch sync")
+check("No event now", MeetingEvent.pick(events, at: nine + 20_000)?.title ?? "-", "-")
+check("Calendar context for the notes", MeetingEvent.context(events[1]), "Calendar event: Launch sync. Invited: Priya, Alex.")
 check("Spaced time", Formatting.clean("Invites go out Friday at 3 30 pm, and 3.30pm too."), "Invites go out Friday at 3:30 PM, and 3:30 PM too.")
 check("Dotted time", Formatting.clean("The call starts at 10.30 AM."), "The call starts at 10:30 AM.")
 check("Colon time unchanged", Formatting.clean("Call me at 3:30 p.m."), "Call me at 3:30 p.m.")

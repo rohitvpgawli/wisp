@@ -52,4 +52,30 @@ final class EngineChoiceTests: XCTestCase {
         XCTAssertEqual(MeetingNotes.withoutEcho(lines).map { "\($0.speaker.rawValue) \(Int($0.start))" }.joined(separator: ", "), "You 8, Others 44, You 50, You 52")
         XCTAssertEqual(MeetingNotes.withoutEcho(lines.filter { $0.speaker == .me }).count, 4)
     }
+    func testShortEchoAndLiveEcho() {
+        let lines: [MeetingNotes.Line] = [.init(speaker: .them, start: 24.0, text: "No."), .init(speaker: .me, start: 24.2, text: "No."),
+            .init(speaker: .them, start: 30.0, text: "Do you work weekends?"), .init(speaker: .me, start: 33.0, text: "No.")]
+        XCTAssertEqual(MeetingNotes.withoutEcho(lines).map { "\($0.speaker.rawValue) \(Int($0.start))" }.joined(separator: ", "), "Others 24, Others 30, You 33")
+        XCTAssertTrue(MeetingNotes.echoes("well I'm so thrilled you're", of: ["Well, I'm so thrilled you're here", ""]))
+        XCTAssertFalse(MeetingNotes.echoes("I think we should ship it", of: ["Well, I'm so thrilled you're here"]))
+    }
+    func testWordTimedEcho() {
+        let video = [("You", 40.3, 40.5), ("really", 40.5, 40.7), ("do.", 40.8, 41.0), ("Yeah,", 41.9, 42.0), ("you", 42.1, 42.2), ("like", 42.3, 42.5), ("laughing.", 42.5, 42.9),
+                     ("Do", 50.0, 50.2), ("you", 50.2, 50.3), ("agree?", 50.3, 50.7)]
+            .map { EngineChoice.Word(text: $0.0, start: $0.1, end: $0.2, confidence: 0.9) }
+        let mic = [("You", 41.0, 41.2), ("like", 41.3, 41.5), ("I", 41.6, 41.7), ("do.", 41.8, 42.0), ("I", 52.0, 52.1), ("do.", 52.2, 52.4)]
+            .map { EngineChoice.Word(text: $0.0, start: $0.1, end: $0.2, confidence: 0.9) }
+        XCTAssertEqual(EngineChoice.lines(mic, speaker: .me, echoOf: video).map(\.text).joined(separator: " | "), "I do.")
+    }
+    func testCallAppsAndCalendarEvent() {
+        XCTAssertEqual(CallApps.name(forBundleID: "us.zoom.xos"), "Zoom")
+        XCTAssertEqual(CallApps.name(forBundleID: "com.google.Chrome.helper"), "Chrome")
+        XCTAssertEqual(CallApps.name(forBundleID: "studio.wisp.mac"), nil)
+        XCTAssertEqual(CallApps.question(app: "Chrome"), "A call in Chrome?")
+        let nine = Date(timeIntervalSince1970: 1_800_000_000)
+        let events = [MeetingEvent.Event(title: "Focus time", start: nine - 3600, end: nine + 3600),
+                      MeetingEvent.Event(title: "Launch sync", start: nine + 300, end: nine + 2100, attendees: ["Priya", "Alex"])]
+        XCTAssertEqual(MeetingEvent.pick(events, at: nine)?.title, "Launch sync")
+        XCTAssertEqual(MeetingEvent.context(events[1]), "Calendar event: Launch sync. Invited: Priya, Alex.")
+    }
 }

@@ -483,6 +483,9 @@ struct LibraryView: View {
 /// The launcher and meeting-notes preferences. Its own view so it follows the notetaker's changes.
 struct NotetakerSettings: View {
     @ObservedObject var notetaker: Notetaker
+    @AppStorage(CallWatch.enabledKey) private var offerOnCalls = true
+    @AppStorage(MeetingCalendar.enabledKey) private var useCalendar = false
+    @ViewState private var calendarNote: String?
     var body: some View {
         HStack {
             VStack(alignment: .leading, spacing: 4) {
@@ -509,6 +512,32 @@ struct NotetakerSettings: View {
             }
             Spacer(minLength: 18)
             Toggle("Attach the recording", isOn: $notetaker.keepRecording).labelsHidden().toggleStyle(.switch).controlSize(.small)
+        }.padding(16)
+        Divider()
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Offer notes when a call starts").font(.system(size: 12, weight: .medium))
+                Text("When Zoom, Teams, FaceTime, Slack or a browser starts using the microphone, Wisp asks whether to take notes.").font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 18)
+            Toggle("Offer notes when a call starts", isOn: $offerOnCalls).labelsHidden().toggleStyle(.switch).controlSize(.small)
+        }.padding(16)
+        Divider()
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Name notes from your calendar").font(.system(size: 12, weight: .medium))
+                Text(calendarNote ?? "Uses the event happening now for the note’s title, and who was invited to spell names. Read on this Mac; macOS asks once.")
+                    .font(.system(size: 10)).foregroundStyle(calendarNote == nil ? Color.secondary : Color.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 18)
+            Toggle("Name notes from your calendar", isOn: Binding(get: { useCalendar && MeetingCalendar.authorized }, set: { on in
+                guard on else { useCalendar = false; calendarNote = nil; return }
+                Task { @MainActor in
+                    let allowed = await MeetingCalendar.requestAccess()
+                    useCalendar = allowed
+                    calendarNote = allowed ? nil : "Calendar access is off. Turn on Wisp in System Settings → Privacy & Security → Calendars."
+                }
+            })).labelsHidden().toggleStyle(.switch).controlSize(.small)
         }.padding(16)
         Divider()
         HStack {

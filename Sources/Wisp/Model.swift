@@ -173,6 +173,7 @@ struct SavedState: Codable {
 
     init() {
         notetaker.onImport = { [weak self] in self?.importRecording($0) }
+        notetaker.onStartFromCall = { [weak self] in self?.toggleNotes() }
         loadSaved()
         Task { [weak self] in
             let ids = await SpeechTranscriber.supportedLocales.map { $0.identifier(.bcp47) }

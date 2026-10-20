@@ -3,6 +3,8 @@
 <plist version="1.0"><dict>
 <!-- Required for microphone access under the hardened runtime. -->
 <key>com.apple.security.device.audio-input</key><true/>
+<!-- Naming meeting notes after the calendar event happening now (Settings, off by default). -->
+<key>com.apple.security.personal-information.calendars</key><true/>
 <!-- Saving meeting notes to Apple Notes. -->
 <key>com.apple.security.automation.apple-events</key><true/>
 </dict></plist>
