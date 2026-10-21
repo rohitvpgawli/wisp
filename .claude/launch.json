@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "landing",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["--prefix", "Wisp-landing/landing-page", "run", "dev"],
+      "port": 3000
+    }
+  ]
+}
