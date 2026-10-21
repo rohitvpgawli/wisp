@@ -10,4 +10,12 @@ public enum Joining {
         if first.isWhitespace || first.isNewline || ",.;:!?)]}%".contains(first) { return "" }
         return " "
     }
+    /// The text to put before the first sentence typed into a field, given the character just before the cursor
+    /// there: a space after a sentence or clause mark ("…on Thursday." then "Mike, check…"). Nothing at the start
+    /// of a field, after a space or line break, after a word (the cursor may be inside it), or before punctuation.
+    public static func lead(before: Character?, next: String) -> String {
+        guard let before, let first = next.first else { return "" }
+        if first.isWhitespace || ",.;:!?)]}%".contains(first) { return "" }
+        return ".!?…,;:)]}”".contains(before) ? " " : ""
+    }
 }

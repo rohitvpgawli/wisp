@@ -159,6 +159,17 @@ check("Trailing scratch that drops its sentence", VoiceCommands.applyScratch("Le
 check("Scratch that alone drops the sentence before", VoiceCommands.applyScratch("Ship it Monday. Scratch that. Ship it Friday."), "Ship it Friday.")
 check("Scratch that mid-word stays", VoiceCommands.applyScratch("I scratched that idea off the list."), "I scratched that idea off the list.")
 check("Untouched without the cue", VoiceCommands.applyScratch("Did you see it? Let me know."), "Did you see it? Let me know.")
+check("Abbreviations stay whole without the cue", VoiceCommands.applyScratch("Let's meet at 3:30 p.m. on Thursday, about Node.js 3.5 e.g. pricing."), "Let's meet at 3:30 p.m. on Thursday, about Node.js 3.5 e.g. pricing.")
+check("Abbreviations stay whole with the cue", VoiceCommands.applyScratch("Meet at 3:30 p.m., scratch that. Meet at 4 p.m. on Friday."), "Meet at 4 p.m. on Friday.")
+check("p.m. survives cleanup", TextProcessor.process(VoiceCommands.applyScratch(Segmenting.tidy("Call me at 3:30 p.m.")), commands: true, cleanup: true, dictionary: [], snippets: []), "Call me at 3:30 p.m.")
+check("Abbreviation keeps the mark after it", Segmenting.tidy(" Beta goes out Friday at 3:30 p.m., and e.g., ads. Is it 3 p.m.?"), "Beta goes out Friday at 3:30 p.m., and e.g., ads. Is it 3 p.m.?")
+check("Stray marks after a word still collapse", Segmenting.tidy("Okay.,"), "Okay.")
+// A new session's first sentence in a field that already has text
+check("Space after a sentence already in the field", Joining.lead(before: ".", next: "Mike, check the deck."), " ")
+check("No space at the start of a field", Joining.lead(before: nil, next: "Mike"), "")
+check("No space after a space or line break", Joining.lead(before: " ", next: "Mike") + Joining.lead(before: "\n", next: "Mike"), "")
+check("No space after a word", Joining.lead(before: "e", next: "Mike"), "")
+check("No space before punctuation", Joining.lead(before: ".", next: ", then"), "")
 // Built-in tech vocabulary
 let everyday: Set<String> = ["get", "setting", "it", "up", "for"]
 func tech(_ text: String) -> String { TechVocabulary.apply(text) }
@@ -282,5 +293,37 @@ check("Colon time unchanged", Formatting.clean("Call me at 3:30 p.m."), "Call me
 check("Dotted meridiem kept", Formatting.clean("Starts at 1030 a.m. sharp, ends 1130 AM."), "Starts at 10:30 a.m. sharp, ends 11:30 AM.")
 check("Recognizers' spellings of tools", tech("Moving to Versale, then Warcell and Worcel. Build a voice in 11 labs or Eleven Labs, render in seed dance."), "Moving to Vercel, then Vercel and Vercel. Build a voice in ElevenLabs or ElevenLabs, render in Seedance.")
 check("Hundreds as people say them", Formatting.clean("The budget went up to twelve hundred dollars."), "The budget went up to $1,200.")
+// Per-app styles and learning from corrections
+check("Casual drops the closing period", AppStyles.shape("Sounds good.", style: .casual).text, "Sounds good")
+check("Casual keeps p.m. period", AppStyles.shape("See you at 3 p.m.", style: .casual).text, "See you at 3 p.m.")
+check("Code lower-cases a Title-case first word", AppStyles.shape("Git status.", style: .code).text, "git status")
+check("Code keeps API at the start", AppStyles.shape("API keys rotate.", style: .code).text, "API keys rotate")
+check("Standard keeps the period", AppStyles.shape("Hello.", style: .standard).text, "Hello.")
+check("Learns a retyped name", Corrections.learned(inserted: "Deploy to the cubernetes cluster.", field: "Notes\nDeploy to the Kubernetes cluster. More text", isWord: { ["the","cluster","deploy","to","we","on","friday","ship","tests","test","hello","talk","soon"].contains($0.lowercased()) })?.written ?? "-", "Kubernetes")
+check("Learns a retyped case change", Corrections.learned(inserted: "Push it to github today.", field: "Push it to GitHub today.", isWord: { ["the","push","it","to","today"].contains($0.lowercased()) })?.written ?? "-", "GitHub")
+check("Ignores a retyped ordinary word", Corrections.learned(inserted: "Ship the test today.", field: "Ship the tests today.", isWord: { ["ship","the","tests","test","today"].contains($0.lowercased()) })?.written ?? "-", "-")
+// Names on screen in code editors
+check("Spoken words join an on-screen file name", ScreenTerms.apply("open notes widget dot swift", terms: ["NotesWidget.swift"]), "open NotesWidget.swift")
+check("Spoken words join an on-screen name without extension", ScreenTerms.apply("open notes widget", terms: ["NotesWidget.swift"]), "open NotesWidget")
+check("Sentence period survives a screen name", ScreenTerms.apply("rename cursor formatting.", terms: ["cursorFormatting"]), "rename cursorFormatting.")
+check("Spoken camelCase identifier joins", ScreenTerms.apply("call use state here", terms: ["useState"]), "call useState here")
+check("Single word never becomes a file name", ScreenTerms.apply("the model is fine", terms: ["Model.swift"]), "the model is fine")
+check("Spoken file extension joins a one-word file name", ScreenTerms.apply("edit model dot swift", terms: ["Model.swift"]), "edit Model.swift")
+check("Sentence-start name is capitalised from the screen", ScreenTerms.apply("Notes widget is broken", terms: ["NotesWidget.swift"]), "NotesWidget is broken")
+check("File name parts drop the extension", ScreenTerms.parts(of: "NotesWidget.swift").joined(separator: " "), "notes widget")
+// Command mode
+check("Command preamble dropped", CommandMode.accept(reply: "Here's the rewrite:\nHi team, quick update.", selection: "hey team update") ?? "-", "Hi team, quick update.")
+check("Command quotes stripped", CommandMode.accept(reply: "\"Thanks so much!\"", selection: "thanks") ?? "-", "Thanks so much!")
+check("Command fence stripped", CommandMode.accept(reply: "```\n- one\n- two\n```", selection: "one, two") ?? "-", "- one\n- two")
+check("Command empty rejected", CommandMode.accept(reply: "", selection: "x") ?? "-", "-")
+check("Command overlong rejected", CommandMode.accept(reply: String(repeating: "a", count: 5000), selection: "short") ?? "-", "-")
+check("Command unchanged rejected", CommandMode.accept(reply: "same", selection: "same") ?? "-", "-")
+// Note styles and catch-up
+check("Catch-up bullets", CatchUp.parse("- a\n• b").joined(separator: "|"), "a|b")
+check("Catch-up numbering", CatchUp.parse("1. Pricing\n2) Budget").joined(separator: "|"), "Pricing|Budget")
+check("Catch-up none", CatchUp.parse("None.").joined(separator: "|"), "")
+check("Catch-up plain fallback", CatchUp.parse("Pricing is set.").joined(separator: "|"), "Pricing is set.")
+check("Catch-up recent", CatchUp.recent(["one two", "three four five"], words: 3).joined(separator: "|"), "three four five")
+check("Template name", NoteTemplate.lecture.name, "Lecture or talk")
 if failures > 0 { exit(1) }
 print("All core checks passed.")

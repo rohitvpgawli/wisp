@@ -227,6 +227,18 @@ struct MainView: View {
                 }.padding(16)
                 Divider()
                 HStack {
+                    settingDescription("Paste last dictation", "Pastes your last dictation again where the cursor is.")
+                    Spacer()
+                    ShortcutRecorder(model: model, action: .pasteLast)
+                }.padding(16)
+                Divider()
+                HStack {
+                    settingDescription("Command mode", "Select text, press, and say how to change it: “make this friendlier”, “turn this into a list”. You review the result before it replaces the selection.")
+                    Spacer()
+                    ShortcutRecorder(model: model, action: .command)
+                }.padding(16)
+                Divider()
+                HStack {
                     settingDescription("Finish after a pause of", "How long Wisp waits after you stop speaking.")
                     Spacer()
                     Slider(value: $model.pauseDuration, in: 1...4, step: 0.5).frame(width: 130).controlSize(.small)
@@ -251,6 +263,12 @@ struct MainView: View {
                 }.padding(16)
                 Divider()
                 settingToggle("Spoken punctuation", "Say “comma” or “new paragraph” to format text.", value: $model.commands)
+                Divider()
+                settingToggle("Learn from your corrections", "When you retype a name Wisp got wrong, it’s added to your Dictionary. Only that word is kept.", value: $model.learnCorrections)
+                Divider()
+                settingToggle("Names on screen", "In code editors and terminals, “notes widget dot swift” becomes NotesWidget.swift when that name is on screen. Read on this Mac, never sent.", value: $model.screenNames)
+                Divider()
+                AppStylesSettings(model: model)
             }
             settingsGroup("NOTETAKER") { NotetakerSettings(notetaker: model.notetaker) }
             settingsGroup("PRIVACY & SYSTEM") {
@@ -450,6 +468,16 @@ struct LibraryView: View {
                         .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
+            if !snippets, let learned = model.recentlyLearned {
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkles").foregroundStyle(WispStyle.accent)
+                    Text("Learned “\(learned.written)” from your correction. Wisp now writes it when it hears “\(learned.spoken)”.")
+                        .font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 12)
+                    Button("Undo") { model.forget(learned) }.buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(WispStyle.accent)
+                    Button { model.recentlyLearned = nil } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)) }.buttonStyle(.plain).foregroundStyle(.secondary).help("Hide")
+                }.padding(14).background(WispStyle.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 11))
+            }
             if adding {
                 VStack(alignment: .leading, spacing: 15) {
                     VStack(alignment: .leading, spacing: 6) { Text(snippets ? "When I say" : "When Wisp hears").font(.system(size: 11, weight: .medium)); TextField(snippets ? "insert my sign-off" : "wisp app", text: $spoken).textFieldStyle(.roundedBorder) }
@@ -466,7 +494,13 @@ struct LibraryView: View {
             }
             ForEach(entries) { item in
                 HStack(alignment: .top, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 8) { Text(item.spoken).font(.system(size: 12, weight: .medium)); Text(item.written).font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled) }
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Text(item.spoken).font(.system(size: 12, weight: .medium))
+                            if item.learned == true { Text("Learned").font(.system(size: 9, weight: .medium)).foregroundStyle(WispStyle.accent).padding(.horizontal, 5).padding(.vertical, 1).background(WispStyle.accent.opacity(0.1), in: Capsule()).help("Added from a correction you typed") }
+                        }
+                        Text(item.written).font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
                     Spacer()
                     Button { if snippets { model.saved.snippets.removeAll { $0.id == item.id } } else { model.saved.dictionary.removeAll { $0.id == item.id } }; model.persist() } label: { Image(systemName: "minus.circle").foregroundStyle(.tertiary) }.buttonStyle(.plain).help("Remove \(item.spoken)")
                 }.padding(18).background(WispStyle.surface, in: RoundedRectangle(cornerRadius: 11))
@@ -516,6 +550,15 @@ struct NotetakerSettings: View {
         Divider()
         HStack {
             VStack(alignment: .leading, spacing: 4) {
+                Text("Notes style").font(.system(size: 12, weight: .medium))
+                Text("What the notes focus on. Pick one for the kind of meeting you have most.").font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 18)
+            Picker("Notes style", selection: $notetaker.template) { ForEach(NoteTemplate.allCases, id: \.self) { Text($0.name).tag($0) } }.labelsHidden().fixedSize().controlSize(.small)
+        }.padding(16)
+        Divider()
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
                 Text("Offer notes when a call starts").font(.system(size: 12, weight: .medium))
                 Text("When Zoom, Teams, FaceTime, Slack or a browser starts using the microphone, Wisp asks whether to take notes.").font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -559,7 +602,7 @@ struct ShortcutRecorder: View {
     @ViewState private var problem = ""
     @ViewState private var monitor: Any?
     private var current: Shortcut { model.shortcut(for: action) }
-    private var fallback: Shortcut { action == .dictate ? .standard : .notesStandard }
+    private var fallback: Shortcut { Model.defaultShortcut(for: action) }
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
             HStack(spacing: 8) {

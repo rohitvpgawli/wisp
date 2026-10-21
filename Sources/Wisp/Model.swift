@@ -65,12 +65,16 @@ struct SavedState: Codable {
     @Published var receipt: [Receipt.Mark]?
     /// The resting pill shown between sessions.
     @Published var idleVisible = false
+    /// The resting pill's wings tucked behind the camera while the pointer is in the menu bar, so they never cover its items.
+    @Published var tucked = false
     /// Asks the Wisp window to switch to a tab, e.g. from the menu bar's Settings… item.
     @Published var requestedTab: String?
     private var idleTimer: Task<Void, Never>?
     @Published var saved = SavedState()
     @Published var shortcut: Shortcut = Model.loadShortcut(key: "shortcut", fallback: .standard)
     @Published var notesShortcut: Shortcut = Model.loadShortcut(key: "notesShortcut", fallback: .notesStandard)
+    @Published var pasteLastShortcut: Shortcut = Model.loadShortcut(key: "pasteLastShortcut", fallback: .pasteLastStandard)
+    @Published var commandShortcut: Shortcut = Model.loadShortcut(key: "commandShortcut", fallback: .commandStandard)
     @Published var pauseDuration = UserDefaults.standard.object(forKey: "pauseDuration") as? Double ?? 1.5 { didSet { UserDefaults.standard.set(pauseDuration, forKey: "pauseDuration") } }
     /// Languages the person dictates in (BCP-47), at most two. With two, each sentence goes to the more confident recognizer.
     @Published var languages: [String] = UserDefaults.standard.stringArray(forKey: "languages") ?? [Locale.preferredLanguages.first ?? "en-US"] {
@@ -103,6 +107,22 @@ struct SavedState: Codable {
         set { cleanup = newValue != .none; aiCorrections = newValue == .smart }
     }
     @Published var commands = UserDefaults.standard.bool(forKey: "commands") { didSet { UserDefaults.standard.set(commands, forKey: "commands") } }
+    /// Per-app formatting chosen by the person, keyed by bundle ID. Apps not listed use `AppStyles.defaultStyle`.
+    @Published var appStyles: [String: AppStyle] = Model.loadAppStyles() {
+        didSet { if let data = try? JSONEncoder().encode(appStyles) { UserDefaults.standard.set(data, forKey: "appStyles") } }
+    }
+    func style(for bundleID: String?) -> AppStyle {
+        guard let bundleID else { return .standard }
+        return appStyles[bundleID] ?? AppStyles.defaultStyle(forBundleID: bundleID)
+    }
+    private static func loadAppStyles() -> [String: AppStyle] {
+        guard let data = UserDefaults.standard.data(forKey: "appStyles"), let stored = try? JSONDecoder().decode([String: AppStyle].self, from: data) else { return [:] }
+        return stored
+    }
+    /// Adds a word to the dictionary when the person retypes one Wisp got wrong.
+    @Published var learnCorrections = UserDefaults.standard.object(forKey: "learnCorrections") as? Bool ?? true { didSet { UserDefaults.standard.set(learnCorrections, forKey: "learnCorrections") } }
+    /// In code editors and terminals, spells names shown on screen ("notes widget" → NotesWidget).
+    @Published var screenNames = UserDefaults.standard.object(forKey: "screenNames") as? Bool ?? true { didSet { UserDefaults.standard.set(screenNames, forKey: "screenNames") } }
     @Published var keepHistory = UserDefaults.standard.object(forKey: "history") as? Bool ?? true { didSet { UserDefaults.standard.set(keepHistory, forKey: "history") } }
     @Published var sound = UserDefaults.standard.object(forKey: "sound") as? Bool ?? true { didSet { UserDefaults.standard.set(sound, forKey: "sound") } }
     /// Bump to show the welcome guide again after it changes meaningfully.
@@ -123,6 +143,23 @@ struct SavedState: Codable {
     private var subscriptions = Set<AnyCancellable>()
     private let speech = SpeechSession()
     private let smartCleanup = SmartCleanup()
+    private let rewriter = Rewriter()
+    /// Command mode: the text selected when the shortcut was pressed, and its field. The spoken words are the instruction.
+    private var command: (selection: String, destination: Insertion.Destination)?
+    private var pendingCommand: (selection: String, destination: Insertion.Destination)?
+    /// True during a command-mode session, for the notch's wording.
+    @Published private(set) var isCommand = false
+    /// The notch is showing a one-line note (nothing to copy), e.g. "Select some text first".
+    @Published private(set) var isNotice = false
+    /// The style dropped the last sentence's closing period; the next sentence in the same field puts it back.
+    private var droppedPeriod = false
+    /// Identifiers read from the code editor or terminal being dictated into (`ScreenTerms`).
+    private var screenTerms: [String] = []
+    /// This session's text, and the last session's, for *Paste Last Dictation* (works with history off).
+    private var sessionText = ""
+    private var lastDictation = ""
+    /// A word just learned from a correction, shown in the Dictionary tab until dismissed.
+    @Published var recentlyLearned: Replacement?
     private var destination: Insertion.Destination?
     private var token = UUID()
     private var pendingStop = false
@@ -162,7 +199,7 @@ struct SavedState: Codable {
     var active: Bool { [.preparing, .listening, .finishing].contains(phase) }
     /// Review and copy-only modes handle one dictation at a time; otherwise a pause inserts the sentence and listening continues.
     var smartCleanupAvailable: Bool { smartCleanup.isAvailable }
-    var continuous: Bool { !reviewFirst && !copyOnly }
+    var continuous: Bool { !reviewFirst && !copyOnly && command == nil }
     /// Whether the notch should show its lower panel.
     var showsBody: Bool {
         if isPreview { return [.listening, .finishing, .review, .recovery].contains(phase) }
@@ -214,6 +251,7 @@ struct SavedState: Codable {
                 needsTarget = false
                 destination = Insertion.capture()
                 if let name = destination?.name { targetName = name }
+                loadScreenTerms(destination)
             }
             if !text.isEmpty { receipt = nil }   // The next sentence takes over from the receipt.
             transcript = text; volatileTail = tail
@@ -273,21 +311,48 @@ struct SavedState: Codable {
         else { lastEvidence = Date(); lastWords = Date() }   // A tap: keep listening hands-free; the pause clock starts now.
     }
     func shortcut(for action: HotkeyAction) -> Shortcut {
-        action == .dictate ? shortcut : notesShortcut
+        switch action {
+        case .dictate: return shortcut
+        case .notes: return notesShortcut
+        case .pasteLast: return pasteLastShortcut
+        case .command: return commandShortcut
+        }
+    }
+    static func defaultShortcut(for action: HotkeyAction) -> Shortcut {
+        switch action {
+        case .dictate: return .standard
+        case .notes: return .notesStandard
+        case .pasteLast: return .pasteLastStandard
+        case .command: return .commandStandard
+        }
+    }
+    private static func shortcutKey(for action: HotkeyAction) -> String {
+        switch action {
+        case .dictate: return "shortcut"
+        case .notes: return "notesShortcut"
+        case .pasteLast: return "pasteLastShortcut"
+        case .command: return "commandShortcut"
+        }
     }
     /// Validates, registers, and saves a new shortcut. Returns an explanation when it can't be used.
     func setShortcut(_ new: Shortcut, for action: HotkeyAction = .dictate) -> String? {
         let current = shortcut(for: action)
-        let other = shortcut(for: action == .dictate ? .notes : .dictate)
         if let problem = new.problem { _ = registerShortcut?(current, action); return problem }
-        if new == other { return "\(new.display) is already used for \(action == .dictate ? "the notetaker" : "dictation"). Try a different combination." }
+        if let other = HotkeyAction.allCases.first(where: { $0 != action && shortcut(for: $0) == new }) {
+            _ = registerShortcut?(current, action)
+            return "\(new.display) is already used for \(other.purpose). Try a different combination."
+        }
         guard registerShortcut?(new, action) ?? false else {
             _ = registerShortcut?(current, action)
             return "\(new.display) is already used by another app. Try a different combination."
         }
-        let key: String
-        if action == .dictate { shortcut = new; key = "shortcut" } else { notesShortcut = new; key = "notesShortcut" }
-        if let data = try? JSONEncoder().encode(new) { UserDefaults.standard.set(data, forKey: key) }
+        switch action {
+        case .dictate: shortcut = new
+        case .notes: notesShortcut = new
+        case .pasteLast: pasteLastShortcut = new
+        case .command: commandShortcut = new
+        }
+        if let data = try? JSONEncoder().encode(new) { UserDefaults.standard.set(data, forKey: Self.shortcutKey(for: action)) }
         if phase == .ready { message = idleMessage }
         return nil
     }
@@ -301,13 +366,17 @@ struct SavedState: Codable {
     func begin() {
         guard !active || isPreview, !notesActive else { return }
         idleTimer?.cancel(); idleVisible = false
+        let command = pendingCommand; pendingCommand = nil
         // A new press always starts fresh, dismissing any result still on screen.
         if phase != .ready || isPreview { reset() }
         if cleanup && aiCorrections { smartCleanup.prewarm() }
-        destination = Insertion.capture()
+        self.command = command; isCommand = command != nil
+        if command != nil { rewriter.prewarm() }
+        destination = command?.destination ?? Insertion.capture()
         targetName = destination?.name ?? Self.noTarget
         Log.insertion.notice("Dictation target at start: \(self.destination?.name ?? "none (Wisp was active)", privacy: .public)")
-        phase = .preparing; message = ""; pendingStop = false
+        phase = .preparing; message = command == nil ? "" : "Say how to change the selected text."; pendingStop = false
+        if command == nil { loadScreenTerms(destination) }
         let session = UUID(); token = session
         showHUD?()
         startTask = Task {
@@ -401,6 +470,7 @@ struct SavedState: Codable {
         if destination == nil {
             destination = Insertion.capture()
             if let name = destination?.name { targetName = name; Log.insertion.notice("Dictation target at insert: \(name, privacy: .public)") }
+            loadScreenTerms(destination)
         }
         guard let target = destination else {
             // No text field in focus (Finder or Wisp frontmost).
@@ -411,7 +481,12 @@ struct SavedState: Codable {
             keepForCopy(text, why: .noAccessibility, spoken: spoken, session: session); return
         }
         let sameField = lastInserted.map { Insertion.sameField($0.destination, target) } ?? false
-        let piece = Segmenting.piece(after: lastInserted?.text, next: text, sameField: sameField)
+        // A period the app's style dropped from the last sentence comes back before the next one: "Sounds good. See you".
+        var piece = Segmenting.piece(after: lastInserted?.text, next: sameField && droppedPeriod ? "." + text : text, sameField: sameField)
+        let shaped = AppStyles.shape(piece, style: style(for: target.bundleID))
+        piece = shaped.text
+        // First sentence in this field: space it from text already there ("…on Thursday." + "Mike, check…").
+        if !sameField, !piece.isEmpty { piece = Joining.lead(before: Insertion.characterBeforeCursor(in: target), next: piece) + piece }
         speech.note(["event": "insert", "processed": text, "piece": piece, "app": target.name])
         guard !piece.isEmpty else { return }
         await Insertion.waitForModifierRelease()
@@ -430,8 +505,9 @@ struct SavedState: Codable {
             keepForCopy(text, why: .notLanded, spoken: spoken, session: session); return
         }
         guard token == session else { throw CancellationError() }
-        lastInserted = (piece, target)
+        lastInserted = (piece, target); droppedPeriod = shaped.droppedPeriod
         sentencesInserted += 1
+        if learnCorrections { watchForCorrection(piece, in: target) }
         let marks = Receipt.marks(said: Segmenting.tidy(said), inserted: piece.trimmingCharacters(in: .whitespaces))
         tally(piece, spoken: spoken, newDictation: sentencesInserted == 1, fixes: Receipt.fixCount(marks))
         needsTarget = true
@@ -460,7 +536,47 @@ struct SavedState: Codable {
         // Built-in tech names and acronyms, then near-miss spellings of your terms and the built-in ones.
         guard cleanup else { return processed }
         let tech = TechVocabulary.apply(processed)
-        return Vocabulary.correct(tech, terms: saved.dictionary.map(\.written) + TechVocabulary.terms, isWord: Self.isDictionaryWord)
+        // In a code editor or terminal, spoken words that spell a name on screen are joined: "notes widget" → NotesWidget.
+        let named = screenTerms.isEmpty ? tech : ScreenTerms.apply(tech, terms: screenTerms)
+        return Vocabulary.correct(named, terms: saved.dictionary.map(\.written) + TechVocabulary.terms + screenTerms, isWord: Self.isDictionaryWord)
+    }
+    /// Reads identifiers from the editor or terminal being dictated into, in the background. Other apps get none.
+    private func loadScreenTerms(_ target: Insertion.Destination?) {
+        screenTerms = []
+        guard screenNames, cleanup, let target, let id = target.bundleID, AppStyles.isCodeApp(id), Insertion.trusted else { return }
+        let session = token
+        Task {
+            let terms = await ScreenVocabulary.terms(pid: target.pid)
+            guard token == session else { return }
+            screenTerms = terms
+            Log.insertion.info("Names on screen in \(target.name, privacy: .public): \(terms.count, privacy: .public)")
+        }
+    }
+    /// Re-reads the field 8 and 30 seconds after a paste. One word the person retyped into a name becomes a dictionary word.
+    /// Only the learned word is kept; the field's text is compared and dropped.
+    private func watchForCorrection(_ piece: String, in target: Insertion.Destination) {
+        let inserted = piece.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard target.element != nil, Usage.wordCount(inserted) >= 3 else { return }
+        Task {
+            for wait in [8.0, 22.0] {
+                try? await Task.sleep(for: .seconds(wait))
+                guard learnCorrections, let field = FieldReader.text(of: target) else { return }
+                if let entry = Corrections.learned(inserted: inserted, field: field, isWord: Self.isDictionaryWord) { learn(entry); return }
+            }
+        }
+    }
+    private func learn(_ entry: Replacement) {
+        let known = saved.dictionary.contains { $0.spoken.caseInsensitiveCompare(entry.spoken) == .orderedSame || $0.written == entry.written }
+        guard !known else { return }
+        saved.dictionary.append(entry); persist()
+        recentlyLearned = entry
+        Log.app.notice("Learned a dictionary word from a correction")
+        if active { show("Learned “\(entry.written)” from your correction.", session: token) }
+    }
+    /// Takes back a learned word (the Dictionary tab's Undo).
+    func forget(_ entry: Replacement) {
+        saved.dictionary.removeAll { $0.id == entry.id }; persist()
+        if recentlyLearned?.id == entry.id { recentlyLearned = nil }
     }
     /// Whether macOS's spell checker knows the word, so near-miss correction leaves it alone.
     private static func isDictionaryWord(_ word: String) -> Bool {
@@ -523,6 +639,8 @@ struct SavedState: Codable {
     }
     /// Takes a removed sentence back out of the session's history entry and the Analytics counts.
     private func unrecord(_ piece: String) {
+        let trimmedPiece = piece.trimmingCharacters(in: .whitespaces)
+        if sessionText.hasSuffix(trimmedPiece) { sessionText = String(sessionText.dropLast(trimmedPiece.count)).trimmingCharacters(in: .whitespaces); lastDictation = sessionText }
         var usage = saved.usage ?? []
         Usage.add(words: -Usage.wordCount(piece), speakingSeconds: nil, newDictation: false, on: Date(), to: &usage)
         saved.usage = usage
@@ -538,6 +656,8 @@ struct SavedState: Codable {
         persist()
     }
     private func record(_ text: String, app: String) {
+        sessionText += Segmenting.piece(after: sessionText.isEmpty ? nil : sessionText, next: text, sameField: true)
+        lastDictation = sessionText
         guard keepHistory else { return }
         if let id = sessionEntry, let index = saved.history.firstIndex(where: { $0.id == id }) {
             var entry = saved.history[index]
@@ -577,6 +697,7 @@ struct SavedState: Codable {
                 speech.note(["event": "raw", "text": raw, "locale": sentence.locale, "final": true])
                 guard token == session, phase == .finishing else { return }
                 watchdog?.cancel()
+                if let command { await rewrite(command.selection, instruction: raw, locale: sentence.locale, session: session); return }
                 if continuous && VoiceCommands.isUndo(raw) {
                     await undoLast(session)
                     guard token == session else { return }
@@ -678,9 +799,11 @@ struct SavedState: Codable {
         let session = token
         await Insertion.waitForModifierRelease()
         guard token == session else { return }
+        // A rewrite replaces the selection exactly as reviewed; dictation follows the app's style.
+        let text = command != nil ? transcript : AppStyles.shape(transcript, style: style(for: destination?.bundleID)).text
         do {
             let before = Insertion.fieldState()
-            try Insertion.insert(transcript, into: destination)
+            try Insertion.insert(text, into: destination)
             let landed = await Insertion.landed(before: before)
             guard token == session else { return }
             if landed == false {
@@ -698,6 +821,61 @@ struct SavedState: Codable {
             Log.insertion.error("Insertion refused: \(error.localizedDescription, privacy: .public)")
             phase = .recovery; message = FriendlyError.message(error.localizedDescription); showHUD?()
         }
+    }
+    // MARK: Command mode and paste last
+
+    /// Command mode's shortcut: with text selected, starts listening for an instruction ("make this friendlier").
+    func commandPress() {
+        guard !keyDown, !notesActive else { return }
+        if active { press(); return }   // A second press finishes, as in dictation.
+        guard Insertion.trusted else { Insertion.requestPermission(); note("Turn on Accessibility for Wisp so command mode can read your selection."); return }
+        guard let target = Insertion.capture(), let selection = Rewriter.selectedText(in: target) else {
+            note("Select some text first, then press \(commandShortcut.display) and say how to change it."); return
+        }
+        guard rewriter.isAvailable else { note("Command mode needs Apple Intelligence, which isn’t available on this Mac right now."); return }
+        pendingCommand = (selection, target)
+        press()
+    }
+    func commandRelease() { release() }
+    /// The rewrite ends in review, so nothing replaces the selection until Insert.
+    private func rewrite(_ selection: String, instruction: String, locale: String, session: UUID) async {
+        guard TextProcessor.hasWords(instruction) else { cancel(); return }
+        message = "Rewriting…"
+        speech.note(["event": "command", "instruction": instruction])
+        let result = await rewriter.rewrite(selection, instruction: Segmenting.tidy(instruction), locale: locale)
+        guard token == session, phase == .finishing else { return }
+        guard let result else { transcript = Segmenting.tidy(instruction); recover("Wisp couldn’t rewrite that. Try saying it another way."); return }
+        transcript = result; volatileTail = ""
+        phase = .review; message = "“\(Segmenting.tidy(instruction))” · Insert replaces your selection."
+    }
+    /// Pastes the last dictation again where the cursor is, e.g. after it went to the wrong field.
+    func pasteLast() {
+        guard !active, !notesActive else { return }
+        let text = lastDictation.isEmpty ? (saved.history.first?.text ?? "") : lastDictation
+        guard TextProcessor.hasWords(text) else { note("Nothing dictated yet to paste."); return }
+        Task {
+            await Insertion.waitForModifierRelease()
+            guard !active, let target = Insertion.capture(), Insertion.trusted else { showForCopy(text, why: Insertion.trusted ? .noField : .noAccessibility); return }
+            let piece = Joining.lead(before: Insertion.characterBeforeCursor(in: target), next: text) + text
+            let before = Insertion.fieldState()
+            do { try Insertion.insert(piece, into: target) } catch { showForCopy(text, why: .notLanded); return }
+            if await Insertion.landed(before: before) == false { showForCopy(text, why: .notLanded) }
+        }
+    }
+    /// Text that couldn't be pasted, shown in the notch with Copy.
+    private func showForCopy(_ text: String, why: NotTyped) {
+        reset()
+        transcript = text; targetName = "Your last dictation"
+        phase = .review; message = why.summary
+        showHUD?()
+    }
+    /// A short note in the notch while nothing is being recorded.
+    private func note(_ text: String) {
+        guard !active else { return }
+        reset()
+        isNotice = true; transcript = text
+        phase = .recovery; message = ""
+        showHUD?()
     }
     func preview(_ state: Phase) {
         guard !active || isPreview else { return }
@@ -744,6 +922,7 @@ struct SavedState: Codable {
         isPreview = false; expanded = false; audioLevel = 0; startedAt = nil; copied = false; pauseProgress = 0
         transcript = ""; volatileTail = ""; recognizerReadyAt = nil; detectorReporting = false; noiseGate = NoiseGate()
         committing = false; finishRequested = false; sessionEntry = nil; lastInserted = nil; unplaced = []; permissionAsked = false; sentencesInserted = 0; justInserted = false; justRemoved = false; receipt = nil; languageHintShown = false; needsTarget = false; sentenceStart = nil
+        command = nil; isCommand = false; isNotice = false; droppedPeriod = false; screenTerms = []; sessionText = ""
     }
     /// Ends whatever is happening and rests in the idle pill (or hides completely after a preview).
     func cancel() {

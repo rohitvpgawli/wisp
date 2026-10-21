@@ -4,7 +4,9 @@ public struct Replacement: Codable, Identifiable, Equatable {
     public var id = UUID()
     public var spoken: String
     public var written: String
-    public init(spoken: String, written: String) { self.spoken = spoken; self.written = written }
+    /// Added by Wisp from a correction the person typed after dictating, rather than by hand. Nil in older files.
+    public var learned: Bool?
+    public init(spoken: String, written: String, learned: Bool? = nil) { self.spoken = spoken; self.written = written; self.learned = learned }
 }
 
 public enum TextProcessor {

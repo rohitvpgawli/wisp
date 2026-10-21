@@ -17,23 +17,28 @@ public enum VoiceCommands {
 
     /// Drops what "scratch that" takes back within one dictation: a sentence ending in it ("Ship it Monday,
     /// scratch that."), or the sentence before it when said on its own ("Ship it Monday. Scratch that.").
+    /// Text without the cue comes back exactly as it was.
     public static func applyScratch(_ text: String) -> String {
+        guard text.range(of: "\\b" + cue + "\\b", options: [.regularExpression, .caseInsensitive]) != nil else { return text }
         var kept: [String] = []
         for sentence in sentences(text) {
             let trimmed = sentence.trimmingCharacters(in: .whitespaces)
             let range = NSRange(trimmed.startIndex..., in: trimmed)
             if standalone.firstMatch(in: trimmed, range: range) != nil { if !kept.isEmpty { kept.removeLast() }; continue }
             if trailing.firstMatch(in: trimmed, range: range) != nil { continue }
-            kept.append(trimmed)
+            kept.append(sentence)
         }
-        return kept.joined(separator: " ")
+        return kept.joined().trimmingCharacters(in: .whitespaces)
     }
-    /// Sentences, keeping their end punctuation.
+    /// Sentences, keeping their end punctuation and the spacing before them. A mark only ends a sentence when
+    /// space or the end follows it, so "p.m.", "3.5" and "Node.js" stay whole.
     static func sentences(_ text: String) -> [String] {
         var result: [String] = [], current = ""
-        for character in text {
+        let characters = Array(text)
+        for (index, character) in characters.enumerated() {
             current.append(character)
-            if ".!?".contains(character) { result.append(current); current = "" }
+            let next = index + 1 < characters.count ? characters[index + 1] : nil
+            if ".!?".contains(character), next.map({ $0.isWhitespace }) ?? true { result.append(current); current = "" }
         }
         if !current.trimmingCharacters(in: .whitespaces).isEmpty { result.append(current) }
         return result

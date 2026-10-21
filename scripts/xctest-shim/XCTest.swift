@@ -21,3 +21,9 @@ public func XCTAssertTrue(_ a: @autoclosure () throws -> Bool, _ message: @autoc
 public func XCTAssertFalse(_ a: @autoclosure () throws -> Bool, _ message: @autoclosure () -> String = "", file: StaticString = #filePath, line: UInt = #line) {
     report((try? a()) == false, "expected false", message(), file, line)
 }
+public func XCTAssertNil(_ a: @autoclosure () throws -> Any?, _ message: @autoclosure () -> String = "", file: StaticString = #filePath, line: UInt = #line) {
+    do { let x = try a(); report(x == nil, "\(x.map { "\($0)" } ?? "nil") is not nil", message(), file, line) } catch { report(false, "threw \(error)", message(), file, line) }
+}
+public func XCTAssertNotNil(_ a: @autoclosure () throws -> Any?, _ message: @autoclosure () -> String = "", file: StaticString = #filePath, line: UInt = #line) {
+    report(((try? a()) ?? nil) != nil, "expected a value", message(), file, line)
+}

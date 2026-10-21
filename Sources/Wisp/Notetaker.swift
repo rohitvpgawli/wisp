@@ -46,12 +46,18 @@ import WispCore
     @Published private(set) var importedFile: String?
     /// A passing note in the widget, e.g. why the dictation shortcut did nothing.
     @Published private(set) var notice: String?
+    /// "Catch me up": a few points on the last few minutes of the meeting, nil until asked for.
+    @Published private(set) var catchUpPoints: [String]?
+    /// True while Apple Intelligence writes the catch-up.
+    @Published private(set) var catchingUp = false
     /// Microphone and system-audio levels, kept apart so only the meters redraw at audio rate.
     let levels = MeetingLevels()
     @Published var showLauncher = UserDefaults.standard.object(forKey: "showLauncher") as? Bool ?? true { didSet { UserDefaults.standard.set(showLauncher, forKey: "showLauncher") } }
     @Published var folder = UserDefaults.standard.string(forKey: "notesFolder") ?? "Wisp" { didSet { UserDefaults.standard.set(folder, forKey: "notesFolder") } }
     @Published var recordOthers = UserDefaults.standard.object(forKey: "notesRecordOthers") as? Bool ?? true { didSet { UserDefaults.standard.set(recordOthers, forKey: "notesRecordOthers") } }
     @Published var keepRecording = UserDefaults.standard.object(forKey: "notesKeepRecording") as? Bool ?? true { didSet { UserDefaults.standard.set(keepRecording, forKey: "notesKeepRecording") } }
+    /// The kind of meeting, which the notes writer emphasises (Settings → Notetaker).
+    @Published var template: NoteTemplate = NoteTemplate(rawValue: UserDefaults.standard.string(forKey: "notesTemplate") ?? "") ?? .general { didSet { UserDefaults.standard.set(template.rawValue, forKey: "notesTemplate") } }
     /// Safety net for a forgotten session.
     static let limit: TimeInterval = 3 * 60 * 60
     /// A `var` only so `-WispImportEval` can work in a scratch folder.
@@ -131,6 +137,7 @@ import WispCore
         dismissal?.cancel(); offer.hide()
         let token = UUID(); self.token = token
         lines = []; live = [:]; writing = ""; problem = nil; missingOthers = false; draft = nil; levels.reset(); importedFile = nil; meetingEvent = nil
+        catchUpPoints = nil; catchingUp = false
         state = .starting("Starting notetaker…")
         do {
             guard await AVCaptureDevice.requestAccess(for: .audio) else {
@@ -253,6 +260,7 @@ import WispCore
         dismissal?.cancel()
         let token = UUID(); self.token = token
         lines = []; live = [:]; writing = ""; problem = nil; missingOthers = false; draft = nil; levels.reset(); importedFile = name; meetingEvent = nil
+        catchUpPoints = nil; catchingUp = false
         state = .transcribing(file: name, percent: 0); expanded = true
         let task = Task { await runImport(url, languages: languages, token: token) }
         importTask = task
@@ -357,7 +365,7 @@ import WispCore
             removeSession(); expanded = source != nil
             show(.failed(source.map { "No speech was found in “\($0)”, so there are no notes." } ?? "Nothing was heard, so there are no notes."), for: 5); return
         }
-        let notes = await NotesWriter.write(transcript, locale: locale, speakers: source == nil, context: meetingEvent.map(MeetingEvent.context)) { [weak self] text in
+        let notes = await NotesWriter.write(transcript, locale: locale, speakers: source == nil, context: meetingEvent.map(MeetingEvent.context), guidance: template.guidance) { [weak self] text in
             guard let self, self.token == token else { return }
             self.writing = text
         }
@@ -404,6 +412,7 @@ import WispCore
         draftSave?.cancel()
         if let draft { try? FileManager.default.removeItem(at: Self.meetingsFolder.appendingPathComponent(draft.folder)) } else { removeSession() }
         draft = nil; lines = []; writing = ""; problem = nil; expanded = false
+        catchUpPoints = nil; catchingUp = false
         state = .idle
     }
 
@@ -412,8 +421,31 @@ import WispCore
         token = UUID()
         teardown(); removeSession()
         lines = []; live = [:]
+        catchUpPoints = nil; catchingUp = false
         state = .idle
     }
+
+    /// "Catch me up": summarizes the last few minutes of the meeting so far, with what's being said right now.
+    func catchUp() async {
+        guard isRecording, !catchingUp else { return }
+        let token = self.token
+        let now = Date().timeIntervalSince(startedAt)
+        let heard = MeetingNotes.merge(lines + [MeetingNotes.Speaker.me, .them].compactMap { speaker -> MeetingNotes.Line? in
+            let text = liveText(speaker)
+            return text.isEmpty ? nil : MeetingNotes.Line(speaker: speaker, start: now, text: text)
+        })
+        let transcript = MeetingNotes.transcript(heard)
+        guard MeetingNotes.words(transcript.joined(separator: " ")) >= 15 else {
+            catchUpPoints = ["Not much has been said yet."]; return
+        }
+        catchingUp = true
+        let points = await NotesWriter.catchUp(transcript, locale: locale)
+        guard self.token == token else { return }
+        catchUpPoints = points ?? ["Apple Intelligence isn’t available, so Wisp can’t summarize yet."]
+        catchingUp = false
+    }
+
+    func dismissCatchUp() { catchUpPoints = nil }
 
     func dismiss() {
         dismissal?.cancel()
@@ -622,8 +654,8 @@ import WispCore
     static let chunkWords = 1400
 
     /// `progress` receives the notes as they're written (or a status line while a long meeting is condensed).
-    /// `context` is the calendar event's line (`MeetingEvent.context`), when there is one.
-    static func write(_ transcript: [String], locale: Locale, speakers: Bool = true, context: String? = nil, progress: @escaping (String) -> Void = { _ in }) async -> MeetingNotes.Notes? {
+    /// `context` is the calendar event's line (`MeetingEvent.context`), when there is one. `guidance` is the notes style's extra lines (`NoteTemplate.guidance`).
+    static func write(_ transcript: [String], locale: Locale, speakers: Bool = true, context: String? = nil, guidance: String? = nil, progress: @escaping (String) -> Void = { _ in }) async -> MeetingNotes.Notes? {
         let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
         guard model.availability == .available, model.supportsLocale(locale) else { return nil }
         do {
@@ -639,7 +671,7 @@ import WispCore
                 }
                 material = points; rounds += 1
             }
-            let session = LanguageModelSession(model: model, instructions: instructions(speakers: speakers))
+            let session = LanguageModelSession(model: model, instructions: instructions(speakers: speakers) + (guidance.map { "\n" + $0 } ?? ""))
             var reply = ""
             let about = context.map { "\($0) Use it for the topic and to spell names; not everyone invited spoke.\n" } ?? ""
             for try await snapshot in session.streamResponse(to: about + "Transcript:\n\(material.joined(separator: "\n"))", options: options) {
@@ -650,6 +682,20 @@ import WispCore
             return notes.isEmpty && notes.title.isEmpty ? nil : notes
         } catch {
             Log.speech.error("Meeting notes generation failed: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
+    /// The catch-up for "Catch me up": 2 to 4 points on the transcript so far. Nil when the model is unavailable or gives nothing usable.
+    static func catchUp(_ transcript: [String], locale: Locale) async -> [String]? {
+        let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
+        guard model.availability == .available, model.supportsLocale(locale) else { return nil }
+        do {
+            let reply = try await respond(model, CatchUp.instructions, "Transcript so far:\n" + CatchUp.recent(transcript).joined(separator: "\n"))
+            let points = CatchUp.parse(reply)
+            return points.isEmpty ? nil : points
+        } catch {
+            Log.speech.error("Catch-up failed: \(error.localizedDescription, privacy: .public)")
             return nil
         }
     }

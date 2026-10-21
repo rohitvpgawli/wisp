@@ -7,6 +7,8 @@ import Carbon
         let pid: pid_t
         let name: String
         let element: AXUIElement?
+        /// For per-app styles and on-screen names. Nil for Wisp's own practice field.
+        var bundleID: String? = nil
     }
     typealias ClipboardItems = [[(NSPasteboard.PasteboardType, Data)]]
     /// The person's clipboard while a restore is pending, and the change count of the text Wisp put there.
@@ -44,7 +46,7 @@ import Carbon
         let element = value.flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
         // With nothing else in focus Finder is frontmost (the desktop, a file list); ⌘V there types nothing.
         if app.bundleIdentifier == "com.apple.finder", !(element.map(isTextInput) ?? false) { return nil }
-        return Destination(pid: app.processIdentifier, name: app.localizedName ?? "App", element: element)
+        return Destination(pid: app.processIdentifier, name: app.localizedName ?? "App", element: element, bundleID: app.bundleIdentifier)
     }
     /// A field that takes typed text: a text field or area, or anything whose value can be set.
     private static func isTextInput(_ element: AXUIElement) -> Bool {
@@ -142,6 +144,23 @@ import Carbon
         var range: CFTypeRef?, selection = CFRange()
         let hasSelection = AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &range) == .success && range.map { CFGetTypeID($0) == AXValueGetTypeID() && AXValueGetValue($0 as! AXValue, .cfRange, &selection) } == true
         return FieldState(length: length, selection: hasSelection ? selection : nil)
+    }
+    /// The character just before the cursor (or selection) in the captured field, so a new session's first sentence
+    /// can be spaced from text already there. Nil when the field doesn't report its text or the cursor is at the start.
+    static func characterBeforeCursor(in destination: Destination) -> Character? {
+        guard let element = destination.element else { return nil }
+        var range: CFTypeRef?, selection = CFRange()
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &range) == .success, let range,
+              CFGetTypeID(range) == AXValueGetTypeID(), AXValueGetValue(range as! AXValue, .cfRange, &selection), selection.location > 0 else { return nil }
+        // Ask for just that character; a long document's whole value is only read when the app doesn't support it.
+        var target = CFRange(location: selection.location - 1, length: 1), piece: CFTypeRef?
+        if let parameter = AXValueCreate(.cfRange, &target),
+           AXUIElementCopyParameterizedAttributeValue(element, kAXStringForRangeParameterizedAttribute as CFString, parameter, &piece) == .success,
+           let text = piece as? String, let last = text.last { return last }
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value) == .success, let text = value as? NSString,
+              selection.location <= text.length else { return nil }
+        return text.substring(with: text.rangeOfComposedCharacterSequence(at: selection.location - 1)).last
     }
     /// Whether a paste visibly arrived: the field's length or selection changed within `timeout`. Nil when it can't be checked.
     /// A paste is handled asynchronously by the target app, so this polls briefly instead of reading once.

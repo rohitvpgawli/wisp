@@ -169,8 +169,53 @@ struct NotesWidgetView: View {
                 Text(message).font(.system(size: 12.5)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }.padding(28).frame(maxWidth: .infinity, maxHeight: .infinity)
         default:
-            liveView
+            VStack(alignment: .leading, spacing: 0) {
+                if notetaker.isRecording { catchUp }
+                liveView
+            }
         }
+    }
+
+    /// "Catch me up": a few points on the last few minutes, above the live transcript. The points box scrolls past 120 points tall.
+    private var catchUp: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let points = notetaker.catchUpPoints {
+                HStack(alignment: .top, spacing: 8) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 5) {
+                            ForEach(Array(points.enumerated()), id: \.offset) { _, point in
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    Text("•")
+                                    Text(point).fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                        .font(.system(size: 12)).lineSpacing(2).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxHeight: 120)
+                    Button { notetaker.dismissCatchUp() } label: {
+                        Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+                            .frame(width: 20, height: 20).contentShape(Circle())
+                    }
+                    .buttonStyle(.plain).help("Hide").accessibilityLabel("Hide catch-up")
+                }
+                .padding(11)
+                .background(WispStyle.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(WispStyle.accent.opacity(0.25), lineWidth: 0.5))
+            }
+            HStack(spacing: 8) {
+                if notetaker.catchingUp {
+                    ProgressView().controlSize(.small)
+                    Text("Catching up…").font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Button { Task { await notetaker.catchUp() } } label: { Label("Catch me up", systemImage: "sparkles").font(.system(size: 11)) }
+                    .buttonStyle(GhostButtonStyle()).disabled(notetaker.catchingUp)
+            }
+        }
+        .padding(.horizontal, 18).padding(.top, 10)
     }
 
     /// The conversation as it's spoken, with notes appearing above it once the meeting ends.

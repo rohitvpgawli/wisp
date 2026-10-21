@@ -62,12 +62,15 @@ struct NotchHeader: View {
                     .contentShape(Rectangle())
             }.buttonStyle(.plain).help(phase == .ready ? "Start dictation" : "Show dictation details")
                 .accessibilityLabel(phase == .ready ? "Wisp is ready. Start dictation" : "\(phase.rawValue). Show details")
-            Color.clear.frame(width: cameraWidth, height: height).accessibilityHidden(true)
+            // At rest the notch itself starts dictation too: with the wings tucked away it's the only part left to click.
+            Color.clear.frame(width: cameraWidth, height: height).contentShape(Rectangle())
+                .onTapGesture { if phase == .ready { expand() } }.accessibilityHidden(true)
             Button(action: stop) {
                 Group {
                     if listening { VoiceWave(level: level) }
                     else if phase == .finishing { ProgressView().controlSize(.mini).tint(.white.opacity(0.6)) }
-                    else if phase == .delivered { Color.clear }
+                    // Pinned to the header's height: a bare Color.clear takes all the height offered and stretched the notch.
+                    else if phase == .delivered { Color.clear.frame(height: height) }
                     else if phase == .ready && !shortcut.isEmpty { Text(shortcut).font(.system(size: 10.5, weight: .medium, design: .rounded)).foregroundStyle(.white.opacity(0.42)) }
                     else { Image(systemName: "ellipsis").foregroundStyle(.white.opacity(0.6)) }
                 }.transition(.opacity).frame(maxWidth: .infinity, minHeight: height).contentShape(Rectangle())
@@ -178,7 +181,13 @@ struct HUDView: View {
     static func gap(camera: CGFloat, attached: Bool, compact: Bool) -> CGFloat { attached || !compact ? camera : 6 }
     @MainActor static func layoutWidth(for model: Model, full: CGFloat, camera: CGFloat, attached: Bool) -> CGFloat {
         guard isCompact(model) else { return full }
-        return gap(camera: camera, attached: attached, compact: true) + 2 * compactWing(model.shortcut.display)
+        // Tucked, the pill is only the camera housing: nothing drawn on the menu bar, nothing taking its clicks.
+        if model.tucked && attached { return camera }
+        return compactWidth(model, camera: camera, attached: attached)
+    }
+    /// The resting pill with its wings out.
+    @MainActor static func compactWidth(_ model: Model, camera: CGFloat, attached: Bool) -> CGFloat {
+        gap(camera: camera, attached: attached, compact: true) + 2 * compactWing(model.shortcut.display)
     }
     @MainActor static func isLive(_ model: Model) -> Bool {
         ([.listening, .finishing].contains(model.phase) || model.phase == .delivered && (model.receipt != nil || !model.message.isEmpty)) && !model.expanded
@@ -198,17 +207,21 @@ struct HUDView: View {
         let compact = Self.isCompact(model)
         let shape = Self.layoutWidth(for: model, full: width, camera: cameraWidth, attached: attached)
         VStack(spacing: 0) {
-            if model.notesActive && model.phase == .ready {
-                NotesNotchHeader(levels: model.notetaker.levels, cameraWidth: Self.gap(camera: cameraWidth, attached: attached, compact: compact), height: headerHeight)
-            } else {
-            NotchHeader(phase: model.phase, level: model.audioLevel, startedAt: model.startedAt, preview: model.isPreview,
-                        cameraWidth: Self.gap(camera: cameraWidth, attached: attached, compact: compact), height: headerHeight,
-                        shortcut: model.shortcut.display, inserted: model.justInserted, removed: model.justRemoved, expand: {
-                if model.phase == .ready { model.begin() } else { model.expanded.toggle() }
-            }, stop: {
-                if model.phase == .listening { model.finish() } else if model.phase == .ready { model.begin() } else { model.expanded.toggle() }
-            })
+            Group {
+                if model.notesActive && model.phase == .ready {
+                    NotesNotchHeader(levels: model.notetaker.levels, cameraWidth: Self.gap(camera: cameraWidth, attached: attached, compact: compact), height: headerHeight)
+                } else {
+                    NotchHeader(phase: model.phase, level: model.audioLevel, startedAt: model.startedAt, preview: model.isPreview,
+                                cameraWidth: Self.gap(camera: cameraWidth, attached: attached, compact: compact), height: headerHeight,
+                                shortcut: model.shortcut.display, inserted: model.justInserted, removed: model.justRemoved, expand: {
+                        if model.phase == .ready { model.begin() } else { model.expanded.toggle() }
+                    }, stop: {
+                        if model.phase == .listening { model.finish() } else if model.phase == .ready { model.begin() } else { model.expanded.toggle() }
+                    })
+                }
             }
+            // At rest the header keeps its wings-out width, so tucking crops the wings behind the camera instead of squeezing them.
+            .frame(width: compact ? Self.compactWidth(model, camera: cameraWidth, attached: attached) : nil)
             if model.showsBody {
                 Group {
                     if Self.isLive(model) { live } else { actions }
@@ -289,9 +302,9 @@ struct HUDView: View {
             let fixes = Receipt.fixCount(receipt)
             return fixes == 1 ? "Cleaned up 1 thing" : "Cleaned up \(fixes) things"
         }
-        if model.phase == .finishing { return model.copyOnly ? "Copying…" : model.reviewFirst ? "Preparing review…" : "Inserting…" }
+        if model.phase == .finishing { return model.isCommand ? "Rewriting…" : model.copyOnly ? "Copying…" : model.reviewFirst ? "Preparing review…" : "Inserting…" }
         if !model.message.isEmpty && !model.isPreview { return model.message }
-        if model.held { return "Release to insert" }
+        if model.held { return model.isCommand ? "Release when done" : "Release to insert" }
         return "Pause to insert"
     }
 
@@ -300,7 +313,7 @@ struct HUDView: View {
     var actions: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(model.isPreview ? "NOTCH PREVIEW" : (model.phase == .recovery ? "LET’S KEEP YOUR WORDS" : model.targetName.uppercased()))
+                Text(model.isPreview ? "NOTCH PREVIEW" : (model.isNotice ? "WISP" : model.phase == .recovery ? "LET’S KEEP YOUR WORDS" : model.targetName.uppercased()))
                     .font(.system(size: 9, weight: .semibold)).tracking(1.4).foregroundStyle(.white.opacity(0.45))
                 Spacer()
                 Button { model.cancel() } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .medium)).frame(width: 24, height: 24).background(.white.opacity(0.08), in: Circle()) }.buttonStyle(.plain).accessibilityLabel("Dismiss")
@@ -325,9 +338,10 @@ struct HUDView: View {
                     Text("esc to cancel").font(.system(size: 10)).foregroundStyle(.white.opacity(0.4))
                     Spacer(); Button("Finish") { model.finish() }.buttonStyle(NotchActionStyle())
                 } else {
-                    if !model.transcript.isEmpty { Button(model.copied ? "Copied" : "Copy text") { model.copyTranscript() }.buttonStyle(.plain).font(.system(size: 11)) }
+                    if !model.transcript.isEmpty && !model.isNotice { Button(model.copied ? "Copied" : "Copy text") { model.copyTranscript() }.buttonStyle(.plain).font(.system(size: 11)) }
                     Spacer()
-                    if model.phase == .review && model.reviewFirst && !model.copyOnly { Button("Insert text") { model.insert() }.buttonStyle(NotchActionStyle()) }
+                    if model.phase == .review && model.isCommand { Button("Replace selection") { model.insert() }.buttonStyle(NotchActionStyle()) }
+                    else if model.phase == .review && model.reviewFirst && !model.copyOnly { Button("Insert text") { model.insert() }.buttonStyle(NotchActionStyle()) }
                     else { Button("Dismiss") { model.cancel() }.buttonStyle(NotchActionStyle()) }
                 }
             }.frame(height: Self.buttonRowHeight)

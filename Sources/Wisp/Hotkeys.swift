@@ -8,6 +8,8 @@ struct Shortcut: Codable, Equatable {
     var key: String
     static let standard = Shortcut(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey | optionKey), key: "Space")
     static let notesStandard = Shortcut(keyCode: UInt32(kVK_ANSI_P), modifiers: UInt32(controlKey | optionKey), key: "P")
+    static let pasteLastStandard = Shortcut(keyCode: UInt32(kVK_ANSI_V), modifiers: UInt32(controlKey | optionKey), key: "V")
+    static let commandStandard = Shortcut(keyCode: UInt32(kVK_ANSI_R), modifiers: UInt32(controlKey | optionKey), key: "R")
     private static let functionKeys: Set<Int> = [kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10, kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20]
     private static let names: [Int: String] = [kVK_Space: "Space", kVK_Return: "Return", kVK_Tab: "Tab", kVK_Delete: "Delete", kVK_LeftArrow: "←", kVK_RightArrow: "→", kVK_UpArrow: "↑", kVK_DownArrow: "↓",
         kVK_F1: "F1", kVK_F2: "F2", kVK_F3: "F3", kVK_F4: "F4", kVK_F5: "F5", kVK_F6: "F6", kVK_F7: "F7", kVK_F8: "F8", kVK_F9: "F9", kVK_F10: "F10", kVK_F11: "F11", kVK_F12: "F12", kVK_F13: "F13", kVK_F14: "F14", kVK_F15: "F15", kVK_F16: "F16", kVK_F17: "F17", kVK_F18: "F18", kVK_F19: "F19", kVK_F20: "F20"]
@@ -47,8 +49,17 @@ struct Shortcut: Codable, Equatable {
 }
 
 /// Each global shortcut Wisp owns. The raw value is the Carbon hotkey id.
-enum HotkeyAction: UInt32 {
-    case dictate = 1, notes = 2
+enum HotkeyAction: UInt32, CaseIterable {
+    case dictate = 1, notes = 2, pasteLast = 3, command = 4
+    /// What the shortcut does, for "already used for …" messages.
+    var purpose: String {
+        switch self {
+        case .dictate: return "dictation"
+        case .notes: return "the notetaker"
+        case .pasteLast: return "pasting your last dictation"
+        case .command: return "command mode"
+        }
+    }
 }
 
 @MainActor final class Hotkeys {
@@ -56,6 +67,10 @@ enum HotkeyAction: UInt32 {
     var onRelease: (() -> Void)?
     /// The notetaker shortcut starts or stops a meeting on press; it has no hold behavior.
     var onNotesPress: (() -> Void)?
+    var onPasteLast: (() -> Void)?
+    /// Command mode works like dictation: press to start, hold to talk.
+    var onCommandPress: (() -> Void)?
+    var onCommandRelease: (() -> Void)?
     var onCancel: (() -> Void)?
     private var refs: [HotkeyAction: EventHotKeyRef] = [:]
     private var handler: EventHandlerRef?
@@ -80,8 +95,12 @@ enum HotkeyAction: UInt32 {
         }
     }
     private func handle(_ id: UInt32, pressed: Bool) {
-        if id == HotkeyAction.notes.rawValue { if pressed { onNotesPress?() } }
-        else { pressed ? onPress?() : onRelease?() }
+        switch HotkeyAction(rawValue: id) {
+        case .notes: if pressed { onNotesPress?() }
+        case .pasteLast: if pressed { onPasteLast?() }
+        case .command: pressed ? onCommandPress?() : onCommandRelease?()
+        default: pressed ? onPress?() : onRelease?()
+        }
     }
     /// Replaces the shortcut for one action. Returns false when another app already owns the combination.
     func register(_ shortcut: Shortcut, for action: HotkeyAction = .dictate) -> Bool {

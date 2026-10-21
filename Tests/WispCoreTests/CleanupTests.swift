@@ -16,4 +16,11 @@ final class CleanupTests: XCTestCase {
         XCTAssertEqual(Formatting.clean("Should save us a lot. Um, not a lot, but good enough."), "Should save us a lot. Not a lot, but good enough.")
         XCTAssertEqual(Formatting.clean("um, do not send it"), "do not send it")
     }
+    func testScratchKeepsAbbreviations() {
+        XCTAssertEqual(VoiceCommands.applyScratch("Let's meet at 3:30 p.m. on Thursday, about Node.js 3.5 e.g. pricing."), "Let's meet at 3:30 p.m. on Thursday, about Node.js 3.5 e.g. pricing.")
+        XCTAssertEqual(VoiceCommands.applyScratch("Meet at 3:30 p.m., scratch that. Meet at 4 p.m. on Friday."), "Meet at 4 p.m. on Friday.")
+        XCTAssertEqual(TextProcessor.process(VoiceCommands.applyScratch(Segmenting.tidy("Call me at 3:30 p.m.")), commands: true, cleanup: true, dictionary: [], snippets: []), "Call me at 3:30 p.m.")
+        XCTAssertEqual(Segmenting.tidy(" Beta goes out Friday at 3:30 p.m., and e.g., ads. Is it 3 p.m.?"), "Beta goes out Friday at 3:30 p.m., and e.g., ads. Is it 3 p.m.?")
+        XCTAssertEqual(Segmenting.tidy("Okay.,"), "Okay.")
+    }
 }

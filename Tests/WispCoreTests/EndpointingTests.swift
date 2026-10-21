@@ -25,4 +25,12 @@ final class JoiningTests: XCTestCase {
     func testDifferentFieldHasNoSpace() { XCTAssertEqual(Joining.separator(after: "Hello there.", before: "How are you?", sameField: false), "") }
     func testNoSpaceAfterNewline() { XCTAssertEqual(Joining.separator(after: "Dear Sam,\n", before: "Thanks", sameField: true), "") }
     func testNoSpaceBeforePunctuation() { XCTAssertEqual(Joining.separator(after: "Hello", before: ", world", sameField: true), "") }
+    func testNewSessionSpacedFromSentenceInField() { XCTAssertEqual(Joining.lead(before: ".", next: "Mike, check the deck."), " ") }
+    func testNewSessionLeadOnlyAfterPunctuation() {
+        XCTAssertEqual(Joining.lead(before: nil, next: "Mike"), "")
+        XCTAssertEqual(Joining.lead(before: " ", next: "Mike"), "")
+        XCTAssertEqual(Joining.lead(before: "\n", next: "Mike"), "")
+        XCTAssertEqual(Joining.lead(before: "e", next: "Mike"), "")
+        XCTAssertEqual(Joining.lead(before: ".", next: ", then"), "")
+    }
 }

@@ -23,6 +23,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     private var dictateItem: NSMenuItem!
     private var notesItem: NSMenuItem!
     private var launcherItem: NSMenuItem!
+    private var pasteLastItem: NSMenuItem!
     private var capsule: CapsuleController?
     private var notesWidget: NotesWidgetController?
     // Panel geometry for the current screen. The window is always exactly as tall as what is drawn,
@@ -61,6 +62,8 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         dictateItem.target = self
         notesItem = menu.addItem(withTitle: "Start Notetaker", action: #selector(toggleNotes), keyEquivalent: "")
         notesItem.target = self
+        pasteLastItem = menu.addItem(withTitle: "Paste Last Dictation", action: #selector(pasteLast), keyEquivalent: "")
+        pasteLastItem.target = self
         menu.addItem(withTitle: "Import a Recording…", action: #selector(importRecording), keyEquivalent: "").target = self
         launcherItem = menu.addItem(withTitle: "Hide Bottom Launcher", action: #selector(toggleLauncher), keyEquivalent: "")
         launcherItem.target = self
@@ -110,9 +113,15 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         model.$notesShortcut.sink { [weak self] shortcut in
             self?.notesItem.toolTip = "Shortcut: \(shortcut.display)"
         }.store(in: &subscriptions)
+        model.$pasteLastShortcut.sink { [weak self] shortcut in
+            self?.pasteLastItem.toolTip = "Shortcut: \(shortcut.display)"
+        }.store(in: &subscriptions)
         hotkeys.onPress = { [weak self] in self?.model.press() }
         hotkeys.onRelease = { [weak self] in self?.model.release() }
         hotkeys.onNotesPress = { [weak self] in self?.model.toggleNotes() }
+        hotkeys.onPasteLast = { [weak self] in self?.model.pasteLast() }
+        hotkeys.onCommandPress = { [weak self] in self?.model.commandPress() }
+        hotkeys.onCommandRelease = { [weak self] in self?.model.commandRelease() }
         // Esc ends a session and rests in the idle pill; pressed again while idle, it tucks the pill away.
         hotkeys.onCancel = { [weak self] in
             guard let model = self?.model else { return }
@@ -128,6 +137,10 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         if !hotkeys.register(model.notesShortcut, for: .notes) {
             Log.app.error("Notetaker shortcut registration failed for \(self.model.notesShortcut.display, privacy: .public)")
             model.message = "\(model.notesShortcut.display) is used by another app. Choose a new notetaker shortcut in Wisp Settings."
+        }
+        // Optional shortcuts: if another app owns one, it can be changed in Settings; no warning at launch.
+        for action in [HotkeyAction.pasteLast, .command] where !hotkeys.register(model.shortcut(for: action), for: action) {
+            Log.app.error("\(action.purpose, privacy: .public) shortcut registration failed for \(self.model.shortcut(for: action).display, privacy: .public)")
         }
         #if DEBUG
         // Development: `--args -WispPreview listening` shows a notch state without the microphone.
@@ -233,8 +246,23 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     /// Only the drawn shape takes clicks; everywhere else the window is transparent to the mouse.
     private func updateMousePassThrough() {
         guard hud.isVisible else { return }
+        updateTuck()
         let inside = visibleRect().contains(NSEvent.mouseLocation)
         if hud.ignoresMouseEvents == inside { hud.ignoresMouseEvents = !inside }
+    }
+    /// Beside a notch the resting pill's wings sit on the menu bar, over the first items on each side. While the pointer is
+    /// in the menu bar outside the camera, they tuck behind it and let clicks through; they come back once it leaves the bar.
+    private func updateTuck() {
+        #if DEBUG
+        if renderingOffscreen { return }
+        #endif
+        guard let screen = activeScreen else { return }
+        let pointer = NSEvent.mouseLocation
+        let inBar = attached && pointer.x >= screen.frame.minX && pointer.x <= screen.frame.maxX && pointer.y >= panelTop - headerHeight
+        let overCamera = abs(pointer.x - panelCenter) <= cameraWidth / 2
+        // Once tucked, stay tucked anywhere in the bar, so crossing the notch doesn't flap the wings open and shut.
+        let tucked = inBar && (model.tucked || !overCamera)
+        if model.tucked != tucked { model.tucked = tucked }
     }
     private func setFrame(_ size: CGSize) {
         var origin = NSPoint(x: panelCenter - size.width / 2, y: panelTop - size.height)
@@ -533,7 +561,26 @@ typealias ViewState<Value> = SwiftUI.State<Value>
             model.notetaker.levels.set(0.7, for: .them)
             try? await Task.sleep(for: .seconds(1))
             capture("10-notes-recording")
+            // Pointer in the menu bar: the wings tuck behind the camera, mid-way and then fully.
+            model.tucked = true
+            try? await Task.sleep(for: .milliseconds(120))
+            capture("10-notes-tucking")
+            try? await Task.sleep(for: .seconds(1))
+            capture("10-notes-tucked")
+            print("10-notes-tucked: \(Int(visibleRect().width))×\(Int(visibleRect().height))")
+            model.tucked = false
             model.notetaker.preview(.idle)
+            // The resting pill between sessions, wings out and tucked.
+            try? await Task.sleep(for: .seconds(1))
+            capture("11-resting")
+            print("11-resting: \(Int(visibleRect().width))×\(Int(visibleRect().height))")
+            model.tucked = true
+            try? await Task.sleep(for: .milliseconds(120))
+            capture("11-resting-tucking")
+            try? await Task.sleep(for: .seconds(1))
+            capture("11-resting-tucked")
+            print("11-resting-tucked: \(Int(visibleRect().width))×\(Int(visibleRect().height))")
+            model.tucked = false
             try? await Task.sleep(for: .seconds(0.5))
             // Cleanup made visible: fillers crossed out live, then the receipt after insertion.
             model.preview(.listening)
@@ -578,6 +625,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     }
     @objc func toggle() { model.toggle() }
     @objc func toggleNotes() { model.toggleNotes() }
+    @objc func pasteLast() { model.pasteLast() }
     @objc func toggleLauncher() { model.notetaker.showLauncher.toggle() }
     @objc func importRecording() { model.chooseRecording() }
     @objc func quit() { NSApp.terminate(nil) }

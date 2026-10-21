@@ -5,6 +5,8 @@ import Foundation
 public enum Segmenting {
     private static let marks = ",.;:!?…"
     private static let runPattern = try! NSRegularExpression(pattern: "\\s*(?:[,.;:!?…]\\s*){2,}|\\s*…\\s*")
+    /// Text ending in a dotted abbreviation missing only its last period: "p.m", "e.g", "U.S".
+    private static let abbreviation = try! NSRegularExpression(pattern: "(?:^|[^\\p{L}.])(?:\\p{L}\\.)+\\p{L}$")
 
     /// Collapses runs of punctuation to the single mark that matters and drops hesitation ellipses.
     public static func tidy(_ text: String) -> String {
@@ -14,9 +16,11 @@ public enum Segmenting {
         for match in runPattern.matches(in: text, range: NSRange(location: 0, length: source.length)) {
             output += source.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
             let run = source.substring(with: match.range).filter { !$0.isWhitespace }
-            // "U.S.?" — an abbreviation's period followed by a real question mark is correct as written.
+            // "U.S.?", "3 p.m., and", "e.g., chips" — an abbreviation's period followed by a real mark is correct as written.
             let before = match.range.location > 0 ? source.substring(with: NSRange(location: match.range.location - 1, length: 1)) : ""
-            if (run == ".?" || run == ".!"), before.first?.isUppercase == true {
+            let lead = source.substring(with: NSRange(location: max(0, match.range.location - 12), length: min(12, match.range.location)))
+            let dotted = run.count == 2 && run.first == "." && ",;:?!".contains(run.last!) && abbreviation.firstMatch(in: lead, range: NSRange(location: 0, length: (lead as NSString).length)) != nil
+            if dotted || (run == ".?" || run == ".!") && before.first?.isUppercase == true {
                 output += source.substring(with: match.range)
             } else {
                 output += replacement(for: run)
