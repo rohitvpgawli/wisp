@@ -4,7 +4,7 @@
     {
       "name": "landing",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["--prefix", "Wisp-landing/landing-page", "run", "dev"],
+      "runtimeArgs": ["--prefix", "../wisp-landing", "run", "dev"],
       "port": 3000
     }
   ]

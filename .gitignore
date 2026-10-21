@@ -2,5 +2,3 @@
 dist/
 .DS_Store
 .env
-# The landing page is its own repository, cloned here for local work.
-Wisp-landing/
