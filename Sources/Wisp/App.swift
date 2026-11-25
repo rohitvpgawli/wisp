@@ -199,7 +199,9 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         hideGeneration += 1
         // The window never resizes while visible: resizing makes AppKit draw one stale frame, which reads as the
         // notch dropping a few pixels. All motion happens inside SwiftUI; clicks outside the drawn shape pass through.
-        setFrame(CGSize(width: panelWidth, height: headerHeight + HUDView.maxBodyHeight(width: panelWidth)))
+        // Margins around the shape leave room for the listening glow to spill past the edge.
+        let margin = HUDView.glowMargin, top = HUDView.glowTop(attached: attached)
+        setFrame(CGSize(width: panelWidth + 2 * margin, height: top + headerHeight + HUDView.maxBodyHeight(width: panelWidth) + margin))
         if !(hud.isVisible && hud.alphaValue > 0) {
             hud.alphaValue = 0
             hud.orderFrontRegardless()
@@ -254,7 +256,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         if model.tucked != tucked { model.tucked = tucked }
     }
     private func setFrame(_ size: CGSize) {
-        var origin = NSPoint(x: panelCenter - size.width / 2, y: panelTop - size.height)
+        var origin = NSPoint(x: panelCenter - size.width / 2, y: panelTop + HUDView.glowTop(attached: attached) - size.height)
         #if DEBUG
         if renderingOffscreen { origin = NSPoint(x: -30000, y: -30000) }
         #endif
@@ -566,6 +568,31 @@ typealias ViewState<Value> = SwiftUI.State<Value>
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory).appendingPathComponent("\(name).png"))
                 print("\(name): \(Int(visibleRect().width))×\(Int(visibleRect().height))")
             }
+            // The listening glow over a light and a dark wallpaper (window captures don't draw blurs): the swell at
+            // three moments of the waveform, quiet and in full voice.
+            for (voiceName, voice) in [("quiet", 0.1), ("speaking", 0.9)] {
+                for (frameName, phase) in [("a", 0.0), ("b", 1.7), ("c", 4.2)] {
+                    for dark in [false, true] {
+                        let margin = HUDView.glowMargin, size = CGSize(width: panelWidth, height: headerHeight + 76)
+                        let outline = UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 22, bottomTrailingRadius: 22, topTrailingRadius: 0, style: .continuous)
+                        let view = ZStack {
+                            NotchGlow(outline: outline, level: voice, pinned: (phase, voice))
+                            outline.fill(.black)
+                        }
+                        .frame(width: size.width, height: size.height)
+                        .frame(width: size.width + 2 * margin + 120, height: size.height + margin + 20, alignment: .top)
+                        .background(LinearGradient(colors: dark ? [Color(white: 0.16), Color(red: 0.10, green: 0.11, blue: 0.16)]
+                                                        : [Color(red: 0.66, green: 0.80, blue: 0.96), Color(red: 0.58, green: 0.74, blue: 0.94)],
+                                                   startPoint: .top, endPoint: .bottom))
+                        let renderer = ImageRenderer(content: view)
+                        renderer.scale = 2
+                        if let image = renderer.nsImage, let tiff = image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                            try? png.write(to: URL(fileURLWithPath: directory).appendingPathComponent("glow-\(voiceName)-\(frameName)\(dark ? "-dark" : "").png"))
+                        }
+                    }
+                }
+            }
+            model.audioLevel = 0
             // Wisp Notes recording: the compact red-waveform notch.
             model.cancel()
             model.notetaker.preview(.recording(since: Date()))

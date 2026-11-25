@@ -25,61 +25,157 @@ struct VoiceWave: View {
     }
 }
 
-private struct NotchGlow: View {
+/// While listening, light spills out from under the notch's outer edge onto the screen; the notch itself stays pure black
+/// (it's drawn on top). Below the bottom edge hangs an aurora: two soft, continuous ribbons of light, a green-teal one in front
+/// of a deeper violet one, whose lower edges undulate in slow, overlapping waves. The voice feeds it: as you speak the
+/// ribbons swell, brighten and flow faster; in pauses they settle into a faint, slow drift.
+///
+/// Built to stay smooth: the edge halo is a fixed blurred mask, and each ribbon is one filled path of 64 points, so a frame
+/// is two small paths and one blur on the GPU. The voice is smoothed here per frame, not through SwiftUI animations, so the
+/// microphone's ~20 updates a second flow as one motion.
+struct NotchGlow: View {
     let outline: UnevenRoundedRectangle
     let level: Double
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private static let colors: [Color] = [
-        Color(red: 0.36, green: 0.53, blue: 1),
-        Color(red: 0.53, green: 0.76, blue: 1),
-        WispStyle.accent,
-        Color(red: 0.79, green: 0.56, blue: 1),
-        Color(red: 0.36, green: 0.53, blue: 1)
-    ]
+    /// Along the menu bar the light fades out toward the top, so it seems to come from below the notch.
+    var attached = true
+    /// Snapshots only: pins the aurora's phase and the smoothed voice.
+    var pinned: (phase: Double, voice: Double)? = nil
+    /// How far the light reaches past the edge. The HUD window keeps this much room around the shape.
+    static let reach: CGFloat = 78
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ViewState private var motion = Motion()
+
+    private static let green = Color(red: 0.36, green: 1.00, blue: 0.62)
+    private static let teal = Color(red: 0.25, green: 0.92, blue: 0.82)
+    private static let cyan = Color(red: 0.35, green: 0.78, blue: 1.00)
+    private static let violet = Color(red: 0.62, green: 0.45, blue: 1.00)
+    private static let magenta = Color(red: 0.95, green: 0.42, blue: 0.78)
+    /// Around the edge: the aurora's colors, drifting slowly.
+    private static let halo: [Color] = [green, teal, cyan, violet, magenta, violet, teal, green]
+    /// Where a ray leaves the notch: mostly green, with teal and a touch of cyan.
+    private static let roots: [Color] = [green, teal, green, cyan, teal, green]
+    /// A ray's tip: the violet and rose fringe real auroras have high up.
+    private static let tips: [Color] = [violet, magenta, violet, cyan, violet]
+
+    /// Per-frame state kept outside SwiftUI's diffing: the aurora's phase and the smoothed voice.
+    final class Motion {
+        private var phase = 0.0
+        private var voice = 0.0
+        private var last: Date?
+        func step(to date: Date, level: Double, still: Bool) -> (phase: Double, voice: Double) {
+            let dt = min(1.0 / 20, max(0, date.timeIntervalSince(last ?? date)))
+            last = date
+            // Swells almost at once with a syllable, ebbs gently after it.
+            voice += (level - voice) * (1 - exp(-dt / (level > voice ? 0.06 : 0.4)))
+            // Auroras move slowly; speaking quickens them, never to a jitter.
+            if !still { phase += dt * (0.6 + 2.8 * voice) }
+            return (phase, voice)
+        }
+    }
+
+    /// How far ribbon `ribbon` hangs below the edge at `x` (0 left end, 1 right end), as a share of its full length.
+    /// Three sines of different lengths travel along it at different speeds, so the hem folds and never repeats.
+    static func depth(_ x: Double, ribbon: Int, phase: Double, voice: Double) -> Double {
+        let k = Double(ribbon)
+        let taper = pow(sin(.pi * x), 0.35)            // tucks into the corners
+        let envelope = 0.45 + 0.55 * sin(.pi * x)       // fullest in the middle, like a voice's waveform
+        let wave = 0.5 + 0.5 * (0.55 * sin(x * 6.5 + phase * (1.0 + 0.35 * k) + k * 1.9)
+                                + 0.3 * sin(x * 12.5 - phase * 1.3 + k * 0.7)
+                                + 0.15 * sin(x * 21 + phase * 2.2 + k * 2.6))
+        let resting = 0.14 + 0.08 * sin(phase * 0.5 + x * 5 + k)
+        return taper * min(1, resting + voice * envelope * (0.1 + 0.95 * pow(wave, 1.6)))
+    }
+
+    /// A ribbon's outline: flat along the notch's edge (hidden under it), its hem following `depth`.
+    private static func ribbon(_ index: Int, left: Double, span: Double, edge: Double, length: Double, phase: Double, voice: Double) -> Path {
+        Path { path in
+            path.move(to: CGPoint(x: left, y: edge - 6))
+            for step in 0...64 {
+                let x = Double(step) / 64
+                path.addLine(to: CGPoint(x: left + span * x, y: edge + length * depth(x, ribbon: index, phase: phase, voice: voice)))
+            }
+            path.addLine(to: CGPoint(x: left + span, y: edge - 6))
+            path.closeSubpath()
+        }
+    }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { frame in
-            let time = reduceMotion ? 0 : frame.date.timeIntervalSinceReferenceDate
-            let turn = time.truncatingRemainder(dividingBy: 5.2) / 5.2
-            let travel = turn + 0.03 * sin(turn * 2 * .pi)
-            Canvas { context, size in
-                let bounds = CGRect(origin: .zero, size: size)
-                let edge = outline.path(in: bounds.insetBy(dx: 1, dy: 1))
-                let gradient = GraphicsContext.Shading.conicGradient(Gradient(colors: Self.colors),
-                    center: CGPoint(x: bounds.midX, y: bounds.midY), angle: .degrees(turn * 360))
-                context.clip(to: outline.path(in: bounds))
-                context.drawLayer { rim in
-                    rim.opacity = 0.52
-                    rim.addFilter(.blur(radius: 5))
-                    rim.stroke(edge, with: gradient, lineWidth: 5)
+        let reach = Self.reach
+        let level = min(1, max(0, level))
+        ZStack {
+            // The steady halo: a lit rim and soft glow all round the edge, in the aurora's colors.
+            TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { frame in
+                let turn = reduceMotion ? 0.1 : frame.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 18) / 18
+                AngularGradient(colors: Self.halo, center: UnitPoint(x: 0.5, y: 0.3), angle: .degrees(turn * 360))
+            }
+            .mask {
+                ZStack {
+                    outline.fill(.white).blur(radius: 16).offset(y: 5).opacity(0.3)
+                    outline.fill(.white).blur(radius: 5).offset(y: 1.5).opacity(0.55)
+                    outline.stroke(.white, lineWidth: 2.5).blur(radius: 0.8).opacity(0.8)
                 }
-
-                // Follow the perimeter itself so the light travels through the corners and along the sides.
-                let leading = Self.arc(on: edge, start: travel, length: 0.17 + 0.06 * level)
-                let trailing = Self.arc(on: edge, start: (travel + 0.49).truncatingRemainder(dividingBy: 1), length: 0.13)
-                context.drawLayer { bloom in
-                    bloom.addFilter(.blur(radius: 8))
-                    bloom.stroke(leading, with: gradient, style: StrokeStyle(lineWidth: 15, lineCap: .round))
-                    bloom.stroke(trailing, with: gradient, style: StrokeStyle(lineWidth: 10, lineCap: .round))
-                }
-                context.drawLayer { highlights in
-                    highlights.addFilter(.blur(radius: 2.5))
-                    highlights.stroke(leading, with: gradient, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                    highlights.stroke(trailing, with: gradient, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .padding(reach)
+            }
+            // The aurora: two ribbons hanging from the bottom edge.
+            GeometryReader { geometry in
+                let size = geometry.size
+                let edge = size.height - reach
+                let left = reach + 10, span = size.width - 2 * (reach + 10)
+                // Shorter than the reach, so the softened hems fade out before the window's edge instead of being cut.
+                let length = reach - 16
+                TimelineView(.animation(minimumInterval: 1 / 60, paused: false)) { frame in
+                    let state = pinned ?? motion.step(to: frame.date, level: level, still: reduceMotion)
+                    let drift = reduceMotion ? 0 : frame.date.timeIntervalSinceReferenceDate / 22
+                    let front = (0...5).map { Self.loop(Self.roots, at: Double($0) / 5 * 0.7 + drift) }
+                    let back = (0...5).map { Self.loop(Self.tips, at: Double($0) / 5 * 0.6 - drift * 0.7) }
+                    ZStack {
+                        // Behind: the violet fringe, hanging deeper.
+                        Self.ribbon(1, left: left, span: span, edge: edge, length: length, phase: state.phase, voice: state.voice)
+                            .fill(LinearGradient(colors: back, startPoint: .leading, endPoint: .trailing))
+                            .opacity(0.4 + 0.4 * state.voice)
+                        // In front: the green-teal curtain, shorter and brighter.
+                        Self.ribbon(0, left: left, span: span, edge: edge, length: length * 0.78, phase: state.phase, voice: state.voice)
+                            .fill(LinearGradient(colors: front, startPoint: .leading, endPoint: .trailing))
+                            .opacity(0.5 + 0.35 * state.voice)
+                    }
+                    // Bright where the light leaves the notch, fading out toward the hem.
+                    .mask(LinearGradient(stops: [.init(color: .white, location: edge / size.height),
+                                                 .init(color: .white.opacity(0.5), location: (edge + length * 0.4) / size.height),
+                                                 .init(color: .clear, location: (edge + length) / size.height)],
+                                         startPoint: .top, endPoint: .bottom))
+                    .compositingGroup()
+                    .blur(radius: 9)
+                    // The edge itself runs hot while you speak: a fine bright line where the light leaves the notch.
+                    .overlay {
+                        LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .white, location: 0.2),
+                                               .init(color: .white, location: 0.8), .init(color: .clear, location: 1)],
+                                       startPoint: .leading, endPoint: .trailing)
+                            .frame(width: size.width - 2 * reach - 30, height: 1.5)
+                            .blur(radius: 1)
+                            .opacity(0.1 + 0.45 * state.voice)
+                            .position(x: size.width / 2, y: edge + 0.5)
+                    }
                 }
             }
         }
-        .opacity(0.12 + 0.88 * level)
-        .animation(reduceMotion ? nil : .easeOut(duration: level > 0 ? 0.12 : 0.36), value: level)
+        .mask {
+            VStack(spacing: 0) {
+                if attached { LinearGradient(colors: [.clear, .white], startPoint: .top, endPoint: .bottom).frame(height: reach + 26) }
+                Color.white
+            }
+        }
+        .padding(-reach)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 
-    private static func arc(on edge: Path, start: Double, length: Double) -> Path {
-        let end = start + length
-        var arc = edge.trimmedPath(from: start, to: min(1, end))
-        if end > 1 { arc.addPath(edge.trimmedPath(from: 0, to: end - 1)) }
-        return arc
+    /// A palette as a loop: 0 and 1 are the same color.
+    private static func loop(_ palette: [Color], at position: Double) -> Color {
+        let colors = palette + [palette[0]]
+        let p = position - floor(position)
+        let scaled = p * Double(colors.count - 1)
+        let index = min(colors.count - 2, Int(scaled))
+        return colors[index].mix(with: colors[index + 1], by: scaled - Double(index))
     }
 }
 
@@ -293,10 +389,12 @@ struct HUDView: View {
         .frame(width: shape)
         .clipped()
         .background {
-            outline.fill(.black)
+            // Light first, then the black body over it, so the glow only ever shows outside the edge.
             if model.phase == .listening {
-                NotchGlow(outline: outline, level: model.voiceGlowLevel)
+                NotchGlow(outline: outline, level: model.voiceGlowLevel, attached: attached)
+                    .transition(.opacity.animation(.easeInOut(duration: reduceMotion ? 0.15 : 0.5)))
             }
+            outline.fill(.black)
         }
         // One continuous shape: the pill springs wide when a session starts and settles back when it ends.
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.45, dampingFraction: 0.86), value: shape)
@@ -304,8 +402,12 @@ struct HUDView: View {
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.42, dampingFraction: 0.84), value: Self.isLive(model))
         .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.9), value: Self.bodyHeight(for: model, width: width))
         .foregroundStyle(.white).environment(\.colorScheme, .dark)
+        .padding(.top, Self.glowTop(attached: attached))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
+    /// Room the window keeps around the shape for the glow. Attached to the notch there's nothing above the screen's edge.
+    static let glowMargin: CGFloat = NotchGlow.reach
+    static func glowTop(attached: Bool) -> CGFloat { attached ? 0 : glowMargin }
 
     // MARK: Live transcript
 
