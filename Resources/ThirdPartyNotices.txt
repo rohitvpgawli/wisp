@@ -1,6 +1,6 @@
 Wisp — third-party notices
 
-Wisp's optional Accurate model uses the following. Everything else in Wisp is Wisp's own code and Apple's frameworks.
+Wisp's optional Accurate model and voice model (Tell voices apart) use the following. Pausing Music and Spotify follows the approach of BetterWispr (https://github.com/opennookorg/betterwispr, Apache-2.0), as does recognizing meeting pages by window title. Everything else in Wisp is Wisp's own code and Apple's frameworks.
 
 ================================================================================
 NVIDIA Parakeet TDT 0.6B v3 (speech model, downloaded on request)
@@ -9,6 +9,18 @@ Model: nvidia/parakeet-tdt-0.6b-v3, https://huggingface.co/nvidia/parakeet-tdt-0
 Core ML conversion: FluidInference/parakeet-tdt-0.6b-v3-coreml, https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml
 Licence: Creative Commons Attribution 4.0 International (CC BY 4.0), https://creativecommons.org/licenses/by/4.0/
 Wisp downloads the converted model unmodified from Hugging Face when you choose to, and runs it on this Mac.
+
+================================================================================
+Speaker diarization models (voice model, downloaded on request)
+================================================================================
+Models: FluidInference/speaker-diarization-coreml (Segmentation, FBank, Embedding, PLDA, PldaRho, plda-parameters.json),
+https://huggingface.co/FluidInference/speaker-diarization-coreml
+Based on pyannote speaker-diarization-community-1 (https://huggingface.co/pyannote/speaker-diarization-community-1),
+WeSpeaker speaker embeddings, and PLDA parameters from Brno University of Technology / BUT Speech@FIT.
+Core ML conversion by Fluid Inference: modified from the originals (fixed input shapes, mixed-precision storage,
+separate FBank frontend, compiled for Apple platforms).
+Licence: Creative Commons Attribution 4.0 International (CC BY 4.0), https://creativecommons.org/licenses/by/4.0/
+Wisp downloads the converted models unmodified from Hugging Face when you turn on Tell voices apart, and runs them on this Mac.
 
 ================================================================================
 FluidAudio 0.17.5, https://github.com/FluidInference/FluidAudio

@@ -125,8 +125,8 @@ struct NotesWidgetView: View {
             if let draft = notetaker.draft {
                 caption("Unsaved · \(Notetaker.durationLabel(draft.duration))\(draft.audio.isEmpty ? "" : " · with audio")")
             }
-        case .saving: caption("Saving to Notes…")
-        case .saved: caption("Saved to Notes")
+        case .saving: caption(notetaker.destination == .wisp ? "Saving…" : "Saving to Notes…")
+        case .saved: caption(notetaker.savedTo == .wisp ? "Saved in Wisp" : "Saved to Notes")
         case .failed(let message): caption(message)
         case .idle: EmptyView()
         }
@@ -160,8 +160,8 @@ struct NotesWidgetView: View {
         case .saved:
             VStack(spacing: 12) {
                 Image(systemName: "checkmark.circle.fill").font(.system(size: 40, weight: .light)).foregroundStyle(.green)
-                Text("Saved to Notes").font(.system(size: 15, weight: .semibold))
-                Text("In your “\(notetaker.notesFolder)” folder.").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                Text(notetaker.savedTo == .wisp ? "Saved in Wisp" : "Saved to Notes").font(.system(size: 15, weight: .semibold))
+                Text(notetaker.savedTo == .wisp ? "With the recording, in the Notes tab." : "In your “\(notetaker.notesFolder)” folder.").font(.system(size: 11.5)).foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let message):
             VStack(spacing: 12) {
@@ -316,11 +316,11 @@ struct NotesWidgetView: View {
                     .buttonStyle(GhostButtonStyle(destructive: confirmDiscard))
                     Spacer()
                     if notetaker.state == .saving { ProgressView().controlSize(.small) }
-                    Button { Task { await notetaker.save() } } label: { Label("Save to Notes", systemImage: "square.and.arrow.down.fill") }
+                    Button { Task { await notetaker.save() } } label: { Label(notetaker.destination == .wisp ? "Save" : "Save to Notes", systemImage: "square.and.arrow.down.fill") }
                         .buttonStyle(PillButtonStyle()).disabled(notetaker.state == .saving)
                 }
             case .saved:
-                HStack { Spacer(); Button("Open in Notes") { notetaker.openSaved() }.buttonStyle(PillButtonStyle()) }
+                HStack { Spacer(); Button(notetaker.savedTo == .wisp ? "Open note" : "Open in Notes") { notetaker.openSaved() }.buttonStyle(PillButtonStyle()) }
             default:
                 HStack { Spacer(); Button("Close") { notetaker.dismiss(); notetaker.expanded = false }.buttonStyle(GhostButtonStyle()) }
             }

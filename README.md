@@ -1,24 +1,24 @@
 # Wisp
 
-A native macOS dictation app that lives in the notch. Press a shortcut, talk, pause — your words are typed into whatever app you're using, and Wisp keeps listening for the next sentence.
+A native macOS dictation app that lives in the notch. Hold Fn to speak and release to type, or start a continuous session with Fn + O.
 
-Everything runs on your Mac: speech is transcribed by Apple's on-device SpeechAnalyzer, nothing is sent to a server, and there are no third-party dependencies. SwiftUI + AppKit, Apple silicon, macOS 26 or later.
+Speech is transcribed on your Mac using Apple’s SpeechAnalyzer and the optional Accurate model. Wisp runs on Apple silicon with macOS 26 or later.
 
 ## How it works
 
-- **Press** your shortcut (default **⌃⌥Space**) and speak. The notch springs open and shows your words live; text the recognizer may still revise is dimmed.
-- **Pause** and the sentence is inserted at your cursor. Wisp keeps listening, so you can think, then carry on. Each sentence goes wherever you're typing when you start saying it.
-- **Press the shortcut again** to finish now, or **Esc** to discard the sentence in progress. After 20 seconds of quiet the session ends on its own.
-- **Hold** the shortcut instead for push-to-talk: release to insert.
-- Between sessions the notch rests as a slim pill showing your shortcut for two minutes. Click it to start talking.
+- **Hold Fn** and speak. Release Fn to insert your words at the cursor.
+- **Press Fn + O** to start continuous dictation. Pause to insert each sentence, then keep talking. Press Fn + O again to finish, or Esc to discard the sentence in progress. Sessions have a 15-minute limit.
+- **Press Fn + N** to start the notetaker, and Fn + N again to stop it and write the notes.
+- **Press Fn + V** to paste your last dictation again. **Select text and press Fn + R**, then say how to change it ("make this friendlier").
+- The notch glows blue and purple as you speak and shows your words live. Click the resting notch to start dictating from the mouse.
 
 A whole session is saved as one entry in History. Review-first and copy-only modes handle one dictation at a time instead.
 
 ## Setup
 
-1. Build and open the app (below). Wisp asks for **Microphone** access on first use; macOS may download Apple's English speech model once.
-2. Turn on Wisp in **System Settings → Privacy & Security → Accessibility** so it can type into other apps. Copy-only mode works without it.
-3. Optionally change the shortcut and pause length in **Settings** (menu bar icon → Settings…).
+1. Build and open the app. Onboarding guides you through **Microphone** and **Accessibility** access. Accessibility lets Wisp use the Fn shortcuts and type at the cursor.
+2. Choose your languages. Wisp installs Apple’s speech model before practice and starts the optional Accurate model download in the same step.
+3. If Fn opens a macOS action, set **Press Fn or Globe key to** to **Do Nothing** in **System Settings → Keyboard**.
 
 ## Build and run
 
@@ -53,7 +53,7 @@ Compiles the `WispCore` sources with `scripts/test-core.swift` and runs its beha
 - Live on-device English transcription; the microphone opens instantly and buffers while the model loads, so the first words aren't lost.
 - Auto-stop on pause using Apple's voice-activity detector and transcript progress, with a ring that fills as the pause approaches; adjustable from 1 to 4 seconds.
 - Paste-based insertion that works in native, Chrome and Electron apps; refuses password fields and won't type if you switched apps mid-sentence. Your clipboard is restored afterwards.
-- Configurable global shortcut, with combinations that would break other apps (⌘S, Spotlight) refused.
+- Every shortcut is Fn: hold Fn to talk, Fn + O continuous, Fn + N notetaker, Fn + V paste last dictation, Fn + R command mode on selected text.
 - **Evals**: read the scripts in `evals/scripts.json` with recordings on, then `scripts/eval.py` scores what Apple heard and what Wisp typed.
 - **Cleanup** (None / Standard / Smart): Standard removes fillers and stutters and formats numbers by simple, instant rules that never change your meaning. After each sentence the notch shows what changed: removed words crossed out, replacements (formatted numbers, corrected names) in purple. None keeps your exact words; Smart also uses Apple's on-device AI to resolve self-corrections ("Friday, no wait, Thursday").
 - **Nothing lost**: if a sentence can't be typed (no text field in focus, Accessibility off, or the app didn't take it), Wisp keeps it and shows it in the notch with *Copy text* instead of saying "Inserted".
@@ -66,7 +66,7 @@ Compiles the `WispCore` sources with `scripts/test-core.swift` and runs its beha
 
 ## Privacy
 
-History, dictionary, snippets and the daily counts behind Analytics (numbers only, no text) are stored as local JSON at `~/Library/Application Support/Wisp/state.json`. Audio is processed in memory and discarded. The one exception is **Save recordings for troubleshooting** (off by default): it keeps each session's audio, exactly as the recognizer heard it, plus a log of recognizer events in `~/Library/Application Support/Wisp/Diagnostics`, limited to the last 20 sessions. Crash reports are kept only if you turn on *Keep crash reports*, stay on your Mac, and are attached only when you choose *Send Feedback…*, which opens an email you send yourself. Wisp has no telemetry and no network code; Apple manages speech model downloads.
+History, dictionary, snippets and the daily counts behind Analytics (numbers only, no text) are stored as local JSON at `~/Library/Application Support/Wisp/state.json`. Audio is processed in memory and discarded. The one exception is **Save recordings for troubleshooting** (off by default): it keeps each session's audio, exactly as the recognizer heard it, plus a log of recognizer events in `~/Library/Application Support/Wisp/Diagnostics`, limited to the last 20 sessions. Crash reports are kept only if you turn on *Keep crash reports*, stay on your Mac, and are attached only when you choose *Send Feedback…*, which opens an email you send yourself. Wisp has no telemetry. Onboarding downloads the speech models from Apple and Hugging Face.
 
 ## Diagnostics
 

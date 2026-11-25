@@ -14,10 +14,10 @@ public enum Corrections {
         }
         let said = tokens(inserted), typed = tokens(field)
         let n = said.count
-        guard n >= 3, typed.count >= n else { return nil }
+        guard n >= 3, typed.count >= n - 2 else { return nil }
 
         var found: [String: (heard: String, written: String)] = [:]
-        for start in 0...(typed.count - n) {
+        for start in stride(from: 0, through: typed.count - n, by: 1) {
             let window = Array(typed[start..<start + n])
             let exact = (0..<n).filter { said[$0] != window[$0] }
             // The sentence is in the field unchanged, so nothing was corrected.
@@ -33,7 +33,8 @@ public enum Corrections {
             }
             found[said[position] + "\u{1}" + window[position]] = (said[position], window[position])
         }
-        guard found.count == 1, let pair = found.values.first else { return nil }
+        guard found.count <= 1 else { return nil }
+        guard let pair = found.values.first ?? merged(said: said, typed: typed) else { return nil }
 
         let heard = pair.heard, written = pair.written
         guard written.count >= 3, written.contains(where: { $0.isLetter }), lowercasedFirst(heard) != lowercasedFirst(written) else { return nil }
@@ -41,9 +42,35 @@ public enum Corrections {
         if heard.lowercased() == written.lowercased() {
             guard innerCapital else { return nil }
         } else {
-            guard Vocabulary.similarity(heard.lowercased(), written.lowercased()) >= 0.5, !isWord(written) || innerCapital else { return nil }
+            guard Vocabulary.similarity(heard.replacingOccurrences(of: " ", with: "").lowercased(), written.lowercased()) >= 0.5,
+                  !isWord(written) || innerCapital else { return nil }
         }
         return Replacement(spoken: heard, written: written, learned: true)
+    }
+
+    /// Two or three heard words the person retyped as one ("cube CTL" → "kubectl", "get hub" → "GitHub"),
+    /// with every other word of the sentence in place. `heard` is the spoken phrase.
+    private static func merged(said: [String], typed: [String]) -> (heard: String, written: String)? {
+        let n = said.count
+        var found: [String: (heard: String, written: String)] = [:]
+        for span in 2...3 where n - span + 1 >= 3 && typed.count >= n - span + 1 {
+            let length = n - span + 1
+            for start in 0...(typed.count - length) {
+                let window = Array(typed[start..<start + length])
+                for i in 0...(n - span) {
+                    let before = (0..<i).allSatisfy { said[$0].lowercased() == window[$0].lowercased() }
+                    let after = (i + span..<n).allSatisfy { said[$0].lowercased() == window[$0 - span + 1].lowercased() }
+                    guard before && after else { continue }
+                    let heard = said[i..<i + span].joined(separator: " "), written = window[i]
+                    // Only a respelling: the letters must be close to the words run together.
+                    // and closer than to any one of them, or it's one retyped word next to a deleted one ("cubernetes cluster" → "Kubernetes").
+                    let joined = Vocabulary.similarity(heard.replacingOccurrences(of: " ", with: "").lowercased(), written.lowercased())
+                    guard joined >= 0.5, said[i..<i + span].allSatisfy({ Vocabulary.similarity($0.lowercased(), written.lowercased()) < joined }) else { continue }
+                    found[heard + "\u{1}" + written] = (heard, written)
+                }
+            }
+        }
+        return found.count == 1 ? found.values.first : nil
     }
 
     /// The word with only its first letter lower-cased, so a capital at the start of a sentence doesn't count as a change.

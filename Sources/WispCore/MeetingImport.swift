@@ -31,8 +31,9 @@ public enum MeetingImport {
         return name.isEmpty ? "Recording" : name
     }
 
-    /// Opens the draft: where it came from, and why nobody is named in the transcript.
-    public static func notice(fileName: String) -> String {
-        "Made from “\(fileName)”. One recording can’t tell voices apart, so the transcript isn’t split by speaker."
+    /// Opens the draft: where it came from, and how speakers are (or aren't) marked in the transcript.
+    public static func notice(fileName: String, voices: Bool = false) -> String {
+        voices ? "Made from “\(fileName)”. Voices are told apart by how they sound, as Speaker 1, Speaker 2 and so on. Rename them to who they are."
+               : "Made from “\(fileName)”. One recording can’t tell voices apart, so the transcript isn’t split by speaker."
     }
 }

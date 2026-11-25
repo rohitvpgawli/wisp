@@ -218,8 +218,19 @@ check("Notes summary", parsed.summary.joined(separator: "|"), "The launch moves 
 check("Notes decisions", parsed.decisions.joined(separator: "|"), "Ship Friday")
 check("Notes actions", parsed.actions.joined(separator: "|"), "Priya books the room|Rohit updates the pricing page")
 check("Empty sections stay empty", MeetingNotes.parse("Summary:\n- Short call.\nAction items:\n- None.\nDecisions:\nNo decisions were made.").actions.count + MeetingNotes.parse("Decisions:\nNo decisions were made.").decisions.count == 0 ? "empty" : "kept", "empty")
-check("Notes title prefix", MeetingNotes.title(topic: " Launch sync.", date: Date(timeIntervalSince1970: 1_791_906_060), timeZone: TimeZone(identifier: "UTC")!), "Wisp-2026-10-13 15:41- Launch sync")
-check("Notes title without a topic", MeetingNotes.title(topic: "", date: Date(timeIntervalSince1970: 0), timeZone: TimeZone(identifier: "UTC")!), "Wisp-1970-01-01 00:00- Meeting")
+check("Notes title is the gist", MeetingNotes.title(topic: " Launch sync.", date: Date(timeIntervalSince1970: 1_791_906_060), timeZone: TimeZone(identifier: "UTC")!), "Launch sync")
+check("Notes title without a topic", MeetingNotes.title(topic: "", date: Date(timeIntervalSince1970: 1_791_906_060), timeZone: TimeZone(identifier: "UTC")!), "Meeting on Oct 13")
+check("Old title prefix dropped", MeetingNotes.title(topic: "Wisp-2026-10-20 17:51- Pricing review", date: Date(), timeZone: TimeZone(identifier: "UTC")!), "Pricing review")
+check("Note source: call", NoteLibrary.source(call: "Google Meet", imported: false), "Google Meet")
+check("Note source: no call", NoteLibrary.source(call: nil, imported: false), "Desktop")
+check("Note source: import", NoteLibrary.source(call: "Zoom", imported: true), "Imported recording")
+let savedNotes = [SavedNote(id: "a", title: "Pricing review", startedAt: Date(timeIntervalSince1970: 100), duration: 60, source: "Zoom", document: "Summary\n- Raise the Pro plan to $12\n\nTranscript\nYou: hi", audio: [], savedAt: Date()),
+                  SavedNote(id: "b", title: "Launch sync", startedAt: Date(timeIntervalSince1970: 200), duration: 60, source: "Google Meet", document: "Summary\n- Launch moves to Friday", audio: [], savedAt: Date())]
+check("Notes newest first", NoteLibrary.sorted(savedNotes).map(\.id).joined(), "ba")
+check("Notes search all words", NoteLibrary.search(savedNotes, "pro PLAN").map(\.id).joined(), "a")
+check("Notes search by source", NoteLibrary.search(savedNotes, "meet").map(\.id).joined(), "b")
+check("Note preview", NoteLibrary.preview(savedNotes[0].document), "Raise the Pro plan to $12")
+check("Note blocks", String(describing: NoteLibrary.blocks("Summary\n- Point\nYou: hi\nPlain")), String(describing: [NoteLibrary.Block.heading("Summary"), .bullet("Point"), .turn(speaker: "You", text: "hi"), .paragraph("Plain")]))
 let meetingDocument = MeetingNotes.document(notes: .init(summary: ["Launch moves"], actions: ["You: tell marketing"]), transcript: ["You: hi", "Others: hello"])
 check("Notes document", meetingDocument, "Summary\n- Launch moves\n\nAction items\n- You: tell marketing\n\nTranscript\nYou: hi\n\nOthers: hello")
 check("Edited document becomes Notes HTML", MeetingNotes.html(title: "A <b>", subtitle: "Today", document: meetingDocument + "\n\n## Extra\nx < y"),
@@ -279,6 +290,37 @@ check("Words heard at the same moment as the other side's are echo; a later repl
 check("Call apps by their microphone process", ["us.zoom.xos", "com.microsoft.teams2", "com.apple.avconferenced", "com.google.Chrome.helper", "com.apple.WebKit.GPU", "studio.wisp.mac", "com.apple.CoreSpeech", ""]
     .map { CallApps.name(forBundleID: $0) ?? "-" }.joined(separator: ","), "Zoom,Teams,FaceTime,Chrome,Safari,-,-,-")
 check("The offer's question", CallApps.question(app: "Zoom") + " / " + CallApps.question(app: "Chrome"), "Zoom call? / A call in Chrome?")
+check("Helpers map to their app", ["com.google.Chrome.helper", "com.apple.WebKit.GPU", "com.apple.avconferenced", "org.whispersystems.signal-desktop"]
+    .map { CallApps.app(forBundleID: $0)?.id ?? "-" }.joined(separator: ","), "com.google.Chrome,com.apple.Safari,com.apple.FaceTime,org.whispersystems.signal-desktop")
+check("Meeting services in browser titles", ["Meet - Daily Scrum - Google Chrome", "Weekly sync | Microsoft Teams", "Huddle with Priya – Slack", "Zoom Meeting", "Inbox - Gmail", "ChatGPT"]
+    .map { CallApps.service(inTitle: $0) ?? "-" }.joined(separator: ","), "Google Meet,Teams,Slack,Zoom,-,-")
+let chrome = CallApps.app(forBundleID: "com.google.Chrome.helper")!
+check("A browser is a call only on a meeting page; without titles it's offered as before; a call app always is",
+      [CallApps.call(app: chrome, titles: ["Inbox - Gmail", "Meet - Standup - Google Chrome"]), CallApps.call(app: chrome, titles: ["ChatGPT"]),
+       CallApps.call(app: chrome, titles: []), CallApps.call(app: CallApps.app(forBundleID: "us.zoom.xos")!, titles: ["anything"])]
+          .map { $0 ?? "-" }.joined(separator: ","), "Google Meet,-,Chrome,Zoom")
+check("The offer names the meeting service", CallApps.question(app: "Google Meet"), "Google Meet call?")
+// Telling voices apart on one side
+let callLines = [MeetingNotes.Line(speaker: .them, start: 0, text: "Thanks for joining, let's start with the launch."),
+                 MeetingNotes.Line(speaker: .me, start: 4, text: "Sounds good."),
+                 MeetingNotes.Line(speaker: .them, start: 6, text: "The build is ready for QA tomorrow morning."),
+                 MeetingNotes.Line(speaker: .them, start: 10, text: "Hmm."),
+                 MeetingNotes.Line(speaker: .them, start: 11, text: "And marketing needs the copy by Friday.")]
+let callTurns = [Voices.Turn(voice: "S7", start: 0, end: 3.5), Voices.Turn(voice: "S2", start: 6, end: 9.5),
+                 Voices.Turn(voice: "S9", start: 10, end: 10.6), Voices.Turn(voice: "S7", start: 11, end: 14)]
+let voiced = Voices.label(callLines, side: .them, turns: callTurns)
+check("Voices are numbered by who speaks first; a one-word voice joins the one before; You is untouched",
+      voiced.map(\.name).joined(separator: ","), "Speaker 1,You,Speaker 2,Speaker 2,Speaker 1")
+check("One voice keeps the side's name", Voices.label(callLines, side: .them, turns: [Voices.Turn(voice: "A", start: 0, end: 20)]).map(\.name).joined(separator: ","),
+      "Others,You,Others,Others,Others")
+check("No turns, no change", Voices.label(callLines, side: .them, turns: []) == callLines ? "same" : "changed", "same")
+check("A line between turns goes to the nearest", Voices.label([MeetingNotes.Line(speaker: .me, start: 5, text: "one two three four five"), MeetingNotes.Line(speaker: .me, start: 30, text: "six seven eight nine ten")],
+      side: .me, turns: [Voices.Turn(voice: "A", start: 0, end: 4), Voices.Turn(voice: "B", start: 31, end: 33)]).map(\.name).joined(separator: ","), "Speaker 1,Speaker 2")
+check("Different voices aren't merged into one paragraph", String(MeetingNotes.merge(voiced).count), "4")
+check("Transcript names the voices", MeetingNotes.transcript(MeetingNotes.merge(voiced))[0], "Speaker 1: Thanks for joining, let's start with the launch.")
+check("Speaker names are bold in Notes", MeetingNotes.html(title: "T", subtitle: "s", document: "Speaker 2: Hello there").contains("<b>Speaker 2</b>") ? "bold" : "plain", "bold")
+check("A sentence with a colon isn't a speaker", MeetingNotes.isSpeakerName("Note") || MeetingNotes.isSpeakerName("Speaker one") ? "speaker" : "text", "text")
+check("An import with voices says so", MeetingImport.notice(fileName: "a.m4a", voices: true).contains("Speaker 1") ? "yes" : "no", "yes")
 let nine = Date(timeIntervalSince1970: 1_800_000_000)
 let events = [MeetingEvent.Event(title: "Focus time", start: nine - 3600, end: nine + 3600),
               MeetingEvent.Event(title: "Launch sync", start: nine + 300, end: nine + 2100, attendees: ["Priya", "Alex"]),
@@ -325,5 +367,43 @@ check("Catch-up none", CatchUp.parse("None.").joined(separator: "|"), "")
 check("Catch-up plain fallback", CatchUp.parse("Pricing is set.").joined(separator: "|"), "Pricing is set.")
 check("Catch-up recent", CatchUp.recent(["one two", "three four five"], words: 3).joined(separator: "|"), "three four five")
 check("Template name", NoteTemplate.lecture.name, "Lecture or talk")
+// Fn gestures: hold Fn to talk, Fn + O for continuous dictation
+func fnRun(_ events: [FnGesture.Event]) -> String {
+    var g = FnGesture()
+    return events.map { event -> String in
+        let r = g.handle(event)
+        return "\(r.action)\(r.consume ? "+eat" : "")\(r.scheduleHold.map { "+hold\($0)" } ?? "")"
+    }.joined(separator: " ")
+}
+let fnDown = FnGesture.Event.fn(down: true, otherModifiers: false), fnUp = FnGesture.Event.fn(down: false, otherModifiers: false)
+let oDown = FnGesture.Event.keyDown(code: 31, fnDown: true, otherModifiers: false, autorepeat: false), oUp = FnGesture.Event.keyUp(code: 31)
+check("Fn hold talks, release inserts", fnRun([fnDown, .holdElapsed(press: 1), fnUp]), "none+hold1 startPushToTalk releasePushToTalk")
+check("Fn tap too short does nothing", fnRun([fnDown, fnUp, .holdElapsed(press: 1)]), "none+hold1 none none")
+check("Fn + O toggles continuous and eats O", fnRun([fnDown, oDown, .holdElapsed(press: 1), oUp, fnUp]), "none+hold1 toggleContinuous+eat none none+eat none")
+check("Fn + O auto-repeat is eaten without toggling", fnRun([fnDown, oDown, .keyDown(code: 31, fnDown: true, otherModifiers: false, autorepeat: true), oUp]), "none+hold1 toggleContinuous+eat none+eat none+eat")
+check("O released after Fn is still eaten", fnRun([fnDown, oDown, fnUp, oUp]), "none+hold1 toggleContinuous+eat none none+eat")
+check("Slow Fn + O switches talk to continuous, release keeps going", fnRun([fnDown, .holdElapsed(press: 1), oDown, oUp, fnUp]), "none+hold1 startPushToTalk toggleContinuous+eat none+eat none")
+check("Plain O untouched", fnRun([.keyDown(code: 31, fnDown: false, otherModifiers: false, autorepeat: false), oUp]), "none none")
+check("Fn + Delete never opens the microphone", fnRun([fnDown, .keyDown(code: 51, fnDown: true, otherModifiers: false, autorepeat: false), .holdElapsed(press: 1), fnUp]), "none+hold1 none none none")
+check("Key while talking is reported", fnRun([fnDown, .holdElapsed(press: 1), .keyDown(code: 123, fnDown: true, otherModifiers: false, autorepeat: false), fnUp]), "none+hold1 startPushToTalk keyWhileTalking releasePushToTalk")
+check("Fn with Shift is a chord", fnRun([fnDown, .modifiers(fnDown: true, otherModifiers: true), .holdElapsed(press: 1), fnUp]), "none+hold1 none none none")
+check("Fn pressed with Command held is a chord", fnRun([.fn(down: true, otherModifiers: true), fnUp]), "none none")
+check("Globe key-down events don't cancel the hold", fnRun([fnDown, .keyDown(code: 179, fnDown: true, otherModifiers: false, autorepeat: false), .holdElapsed(press: 1), fnUp]), "none+hold1 none startPushToTalk releasePushToTalk")
+check("Missed release ends the old hold on the next press", fnRun([fnDown, .holdElapsed(press: 1), fnDown, .holdElapsed(press: 1), .holdElapsed(press: 2), fnUp]), "none+hold1 startPushToTalk releasePushToTalk+hold2 none startPushToTalk releasePushToTalk")
+check("Missed release seen in other flags", fnRun([fnDown, .holdElapsed(press: 1), .modifiers(fnDown: false, otherModifiers: true)]), "none+hold1 startPushToTalk releasePushToTalk")
+check("Reset releases a held talk", fnRun([fnDown, .holdElapsed(press: 1), .reset, fnUp]), "none+hold1 startPushToTalk releasePushToTalk none")
+check("Fn + Control + O is not continuous", fnRun([fnDown, .keyDown(code: 31, fnDown: true, otherModifiers: true, autorepeat: false)]), "none+hold1 none")
+let nDown = FnGesture.Event.keyDown(code: 45, fnDown: true, otherModifiers: false, autorepeat: false), nUp = FnGesture.Event.keyUp(code: 45)
+check("Fn + N toggles notes and eats N", fnRun([fnDown, nDown, .holdElapsed(press: 1), nUp, fnUp]), "none+hold1 toggleNotes+eat none none+eat none")
+check("Fn + N while talking toggles notes without a release", fnRun([fnDown, .holdElapsed(press: 1), nDown, nUp, fnUp]), "none+hold1 startPushToTalk toggleNotes+eat none+eat none")
+check("Plain N untouched", fnRun([.keyDown(code: 45, fnDown: false, otherModifiers: false, autorepeat: false), nUp]), "none none")
+let rDown = FnGesture.Event.keyDown(code: 15, fnDown: true, otherModifiers: false, autorepeat: false), rUp = FnGesture.Event.keyUp(code: 15)
+check("Fn + V pastes last and eats V", fnRun([fnDown, .keyDown(code: 9, fnDown: true, otherModifiers: false, autorepeat: false), .keyUp(code: 9), fnUp]), "none+hold1 pasteLast+eat none+eat none")
+check("Fn + R press and release drive command mode", fnRun([fnDown, rDown, .keyDown(code: 15, fnDown: true, otherModifiers: false, autorepeat: true), fnUp, rUp]), "none+hold1 commandPress+eat none+eat none commandRelease+eat")
+check("Reset while R is held releases command mode", fnRun([fnDown, rDown, .reset]), "none+hold1 commandPress+eat commandRelease")
+let techWords: (String) -> Bool = { ["the","we","run","on","pods","list","all","push","to","today","it","check","in","with"].contains($0.lowercased()) }
+check("Learns two heard words retyped as one", Corrections.learned(inserted: "We run cube CTL on all pods.", field: "We run kubectl on all pods.", isWord: techWords)?.spoken ?? "-", "cube CTL")
+check("Learned merge keeps the written word", Corrections.learned(inserted: "Push it to get hub today.", field: "Push it to GitHub today.", isWord: techWords)?.written ?? "-", "GitHub")
+check("A deleted word isn't a merge", Corrections.learned(inserted: "Check in with the team today.", field: "Check in with team today.", isWord: { _ in false })?.written ?? "-", "-")
 if failures > 0 { exit(1) }
 print("All core checks passed.")

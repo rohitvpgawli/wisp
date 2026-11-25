@@ -28,7 +28,7 @@ enum OnboardingStep: Int, CaseIterable {
     case welcome, permissions, speech, practice
 }
 
-/// First run: what Wisp does, the two permissions with live checks, Apple's speech model, then a real dictation into a field.
+/// First run: the two shortcuts and permissions, offline model setup, then a real dictation into a field.
 /// The step is saved, so quitting halfway resumes where the person left off.
 struct OnboardingView: View {
     @ObservedObject var model: Model
@@ -39,15 +39,27 @@ struct OnboardingView: View {
     @ViewState private var askedAccessibility = false
     @ViewState private var resetNotice = ""
     @ViewState private var speech: SpeechAssets.State = .checking
+    @ViewState private var installedLanguages: [String]?
+    @ViewState private var speechAttempt = 0
+    @ViewState private var startedAccurateDownload = false
     @ObservedObject private var accurate = AccurateModel.shared
+    private let startDownloads: Bool
     @ViewState private var practice = ""
     @FocusState private var practiceFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     static let stepKey = "onboardingStep"
 
+    private struct SpeechRequest: Equatable {
+        let languages: [String]
+        let attempt: Int
+    }
+
     init(model: Model, step: OnboardingStep? = nil) {
         self.model = model
-        _step = ViewState(initialValue: step ?? OnboardingStep(rawValue: UserDefaults.standard.integer(forKey: Self.stepKey)) ?? .welcome)
+        startDownloads = step == nil
+        let savedStep = OnboardingStep(rawValue: UserDefaults.standard.integer(forKey: Self.stepKey))
+        // Older versions could reach practice before the required models were installed.
+        _step = ViewState(initialValue: step ?? (savedStep == .practice ? .speech : savedStep) ?? .welcome)
     }
 
     var body: some View {
@@ -101,10 +113,10 @@ struct OnboardingView: View {
 
     private var subtitle: String {
         switch step {
-        case .welcome: return "Speak in any app. Each time you pause, Wisp types what you said where your cursor is."
+        case .welcome: return "Speak in any app and Wisp types what you said where your cursor is."
         case .permissions: return "Wisp needs your microphone to hear you, and Accessibility to type into your apps."
-        case .speech: return "Apple’s speech model runs on this Mac. It downloads once, then works offline."
-        case .practice: return "Press your shortcut, say a sentence, then pause. Wisp types it into the box below."
+        case .speech: return "Speech models download once and run offline on this Mac."
+        case .practice: return "Hold Fn, say a sentence, then release Fn to type it into the box below."
         }
     }
 
@@ -128,11 +140,13 @@ struct OnboardingView: View {
 
     private var welcome: some View {
         card {
-            row(icon: "keyboard", title: "Press to dictate, or hold to talk", detail: "Your shortcut works in every app.") {
-                HStack(spacing: 3) { ForEach(model.shortcut.symbols, id: \.self) { Keycap(label: $0) } }
+            row(icon: "keyboard", title: "Push to talk", detail: "Hold Fn to speak, then release it to insert.") {
+                Keycap(label: Hotkeys.pushToTalkKey)
             }
             Divider().padding(.leading, 52)
-            row(icon: "text.cursor", title: "One sentence at a time", detail: "Pause, and it lands at your cursor. Keep talking for the next.") { EmptyView() }
+            row(icon: "text.cursor", title: "Continuous dictation", detail: "Pause to insert each sentence. Press the shortcut again to finish.") {
+                HStack(spacing: 3) { ForEach(Hotkeys.continuousKeys, id: \.self) { Keycap(label: $0) } }
+            }
             Divider().padding(.leading, 52)
             row(icon: "lock.shield", title: "Just you and your Mac", detail: "Speech is transcribed on this Mac. Dictation audio is never stored.") { EmptyView() }
         }
@@ -146,7 +160,7 @@ struct OnboardingView: View {
                     else { Button(microphone == .notDetermined ? "Allow" : "Open Settings") { Task { microphone = await Permissions.requestMicrophone() ? .authorized : Permissions.microphone } }.buttonStyle(SoftButtonStyle()) }
                 }
                 Divider().padding(.leading, 52)
-                row(icon: "cursorarrow.rays", title: "Type into your apps", detail: "Accessibility lets Wisp paste at your cursor.") {
+                row(icon: "cursorarrow.rays", title: "Type into your apps", detail: "Accessibility lets Wisp use the Fn shortcuts and paste at your cursor.") {
                     if accessibility { allowed }
                     else { Button(askedAccessibility ? "Open Settings" : "Allow") { allowAccessibility() }.buttonStyle(SoftButtonStyle()) }
                 }
@@ -168,7 +182,8 @@ struct OnboardingView: View {
     }
 
     private var speechModel: some View {
-        card {
+        let request = SpeechRequest(languages: model.languages, attempt: speechAttempt)
+        return card {
             row(icon: "globe", title: "Languages", detail: model.languages.count > 1 ? "Wisp picks the right one for each sentence." : "Add a second if you switch between two.") {
                 LanguagePicker(model: model)
             }
@@ -177,14 +192,14 @@ struct OnboardingView: View {
                 switch speech {
                 case .checking: ProgressView().controlSize(.small)
                 case .ready: allowed
-                case .needsDownload: Button("Download") { Task { await downloadSpeech() } }.buttonStyle(SoftButtonStyle())
+                case .needsDownload: Button("Download") { speechAttempt += 1 }.buttonStyle(SoftButtonStyle())
                 case .downloading(let progress):
                     HStack(spacing: 8) {
                         ProgressView(value: progress).frame(width: 90).controlSize(.small)
                         Text(progress.formatted(.percent.precision(.fractionLength(0)))).font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary).frame(width: 30, alignment: .trailing)
                     }
                 case .unsupported: Text("Unavailable").font(.system(size: 11)).foregroundStyle(.orange)
-                case .failed: Button("Try again") { Task { await downloadSpeech() } }.buttonStyle(SoftButtonStyle())
+                case .failed: Button("Try again") { speechAttempt += 1 }.buttonStyle(SoftButtonStyle())
                 }
             }
             Divider().padding(.leading, 52)
@@ -192,15 +207,30 @@ struct OnboardingView: View {
                 AccurateModelControl(accurate: accurate)
             }
         }
-        .task(id: model.languages) { await prepareSpeech() }
+        .task(id: request) { await prepareSpeech(request.languages) }
+        .onAppear {
+            guard startDownloads, !startedAccurateDownload else { return }
+            startedAccurateDownload = true
+            if accurate.enabled && accurate.state == .notInstalled { accurate.download() }
+        }
     }
+
+    private var canContinueFromSpeech: Bool {
+        guard installedLanguages == model.languages else { return false }
+        switch accurate.state {
+        case .downloading, .loading: return false
+        default: return true
+        }
+    }
+
+    private var navigationDisabled: Bool { step == .speech && !canContinueFromSpeech }
 
     private var speechDetail: String {
         switch speech {
         case .checking: return "Checking this Mac…"
         case .ready: return "Installed. Dictation works offline."
         case .needsDownload: return "Downloads once from Apple."
-        case .downloading: return "Downloading from Apple. You can keep going."
+        case .downloading: return "Downloading from Apple. Continue when it’s ready."
         case .unsupported: return "Apple can’t transcribe this language on this Mac. Choose another."
         case .failed(let reason): return reason
         }
@@ -220,11 +250,7 @@ struct OnboardingView: View {
             .background(WispStyle.surface, in: RoundedRectangle(cornerRadius: 13))
             .overlay(RoundedRectangle(cornerRadius: 13).stroke(practiceFocused ? WispStyle.accent.opacity(0.6) : WispStyle.line, lineWidth: 1))
             practiceStatus.font(.system(size: 12)).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4)
-            HStack {
-                Text("Prefer another shortcut?").font(.system(size: 11)).foregroundStyle(.secondary)
-                Spacer()
-                ShortcutRecorder(model: model)
-            }.padding(.horizontal, 4)
+            FnKeyHint().padding(.horizontal, 4)
         }
         .onAppear { Insertion.allowsPracticeField = true; practiceFocused = true }
         .onDisappear { Insertion.allowsPracticeField = false }
@@ -243,12 +269,13 @@ struct OnboardingView: View {
         } else if model.phase == .recovery && !model.isPreview {
             Text(model.message).foregroundStyle(.orange)
         } else if model.active {
-            Label("Listening. Pause when you’re done.", systemImage: "waveform").foregroundStyle(WispStyle.accent)
+            Label(model.phase == .finishing ? "Inserting…" : "Listening. Release Fn when you’re done.", systemImage: "waveform")
+                .foregroundStyle(WispStyle.accent)
         } else {
             HStack(spacing: 6) {
-                Text("Press").foregroundStyle(.secondary)
-                HStack(spacing: 3) { ForEach(model.shortcut.symbols, id: \.self) { Keycap(label: $0) } }
-                Text("and say “Hello from Wisp.”").foregroundStyle(.secondary)
+                Text("Hold").foregroundStyle(.secondary)
+                Keycap(label: Hotkeys.pushToTalkKey)
+                Text("and say “Hello from Wisp.” Then release.").foregroundStyle(.secondary)
             }
         }
     }
@@ -280,9 +307,7 @@ struct OnboardingView: View {
 
     private var bottomBar: some View {
         HStack {
-            if step == .welcome {
-                Button("Skip") { finish() }.buttonStyle(.plain).foregroundStyle(.secondary)
-            } else {
+            if step != .welcome {
                 Button("Back") { go(to: OnboardingStep(rawValue: step.rawValue - 1)) }.buttonStyle(.plain).foregroundStyle(.secondary)
             }
             Spacer()
@@ -290,6 +315,8 @@ struct OnboardingView: View {
                 if step == .practice { finish() } else { go(to: OnboardingStep(rawValue: step.rawValue + 1)) }
             }
             .buttonStyle(SoftButtonStyle(prominent: true))
+            .opacity(navigationDisabled ? 0.45 : 1)
+            .disabled(navigationDisabled)
             // In the practice box, Return belongs to the text.
             .keyboardShortcut(step == .practice ? nil : .defaultAction)
         }
@@ -337,23 +364,31 @@ struct OnboardingView: View {
         askedAccessibility = true
     }
 
-    private func prepareSpeech() async {
+    private func prepareSpeech(_ languages: [String]) async {
         speech = .checking
-        let state = await SpeechAssets.state(for: model.languages)
+        installedLanguages = nil
+        let state = await SpeechAssets.state(for: languages)
         guard !Task.isCancelled else { return }
         speech = state
-        // Start right away, so the model is ready by the time they try it.
-        if state == .needsDownload || state == .downloading(0) { await downloadSpeech() }
-    }
-
-    private func downloadSpeech() async {
+        if state == .ready {
+            installedLanguages = languages
+            return
+        }
+        guard startDownloads, state == .needsDownload || state == .downloading(0) else { return }
         speech = .downloading(0)
         do {
-            try await SpeechAssets.install(model.languages) { progress in
-                if case .downloading = speech { speech = .downloading(progress) }
+            try await SpeechAssets.install(languages) { progress in
+                guard !Task.isCancelled, model.languages == languages else { return }
+                speech = .downloading(progress)
             }
+            let installed = await SpeechAssets.state(for: languages)
             guard !Task.isCancelled else { return }
-            speech = await SpeechAssets.state(for: model.languages)
+            if installed == .ready {
+                speech = .ready
+                installedLanguages = languages
+            } else {
+                speech = .failed("The speech model isn’t installed yet. Try again.")
+            }
         } catch {
             guard !Task.isCancelled else { return }
             Log.speech.error("Speech model download failed: \(error.localizedDescription, privacy: .public)")

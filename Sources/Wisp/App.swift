@@ -104,20 +104,16 @@ typealias ViewState<Value> = SwiftUI.State<Value>
             default: self?.notesItem.title = "Start Notetaker"
             }
         }.store(in: &subscriptions)
-        model.$shortcut.sink { [weak self] shortcut in
-            self?.dictateItem.toolTip = "Shortcut: \(shortcut.display)"
-        }.store(in: &subscriptions)
+        dictateItem.toolTip = "Hold \(Hotkeys.pushToTalkKey) to talk, or press \(Hotkeys.continuousLabel) for continuous dictation."
         model.notetaker.$showLauncher.sink { [weak self] shown in
             self?.launcherItem.title = shown ? "Hide Bottom Launcher" : "Show Bottom Launcher"
         }.store(in: &subscriptions)
-        model.$notesShortcut.sink { [weak self] shortcut in
-            self?.notesItem.toolTip = "Shortcut: \(shortcut.display)"
-        }.store(in: &subscriptions)
-        model.$pasteLastShortcut.sink { [weak self] shortcut in
-            self?.pasteLastItem.toolTip = "Shortcut: \(shortcut.display)"
-        }.store(in: &subscriptions)
-        hotkeys.onPress = { [weak self] in self?.model.press() }
-        hotkeys.onRelease = { [weak self] in self?.model.release() }
+        notesItem.toolTip = "Shortcut: \(Hotkeys.notesLabel)"
+        pasteLastItem.toolTip = "Shortcut: \(Hotkeys.pasteLastLabel)"
+        hotkeys.onPushToTalk = { [weak self] in self?.model.startPushToTalk() }
+        hotkeys.onPushToTalkRelease = { [weak self] in self?.model.releasePushToTalk() }
+        hotkeys.onContinuous = { [weak self] in self?.model.toggleContinuous() }
+        hotkeys.onKeyWhileTalking = { [weak self] in self?.model.keyWhileTalking() }
         hotkeys.onNotesPress = { [weak self] in self?.model.toggleNotes() }
         hotkeys.onPasteLast = { [weak self] in self?.model.pasteLast() }
         hotkeys.onCommandPress = { [weak self] in self?.model.commandPress() }
@@ -128,20 +124,6 @@ typealias ViewState<Value> = SwiftUI.State<Value>
             if model.phase != .ready { model.cancel() } else if model.idleVisible { model.hideIdle() }
         }
         hotkeys.install()
-        model.registerShortcut = { [weak self] in self?.hotkeys.register($0, for: $1) ?? false }
-        model.suspendShortcut = { [weak self] in self?.hotkeys.unregister($0) }
-        if !hotkeys.register(model.shortcut, for: .dictate) {
-            Log.app.error("Shortcut registration failed for \(self.model.shortcut.display, privacy: .public)")
-            model.message = "\(model.shortcut.display) is used by another app. Choose a new shortcut in Wisp Settings."
-        }
-        if !hotkeys.register(model.notesShortcut, for: .notes) {
-            Log.app.error("Notetaker shortcut registration failed for \(self.model.notesShortcut.display, privacy: .public)")
-            model.message = "\(model.notesShortcut.display) is used by another app. Choose a new notetaker shortcut in Wisp Settings."
-        }
-        // Optional shortcuts: if another app owns one, it can be changed in Settings; no warning at launch.
-        for action in [HotkeyAction.pasteLast, .command] where !hotkeys.register(model.shortcut(for: action), for: action) {
-            Log.app.error("\(action.purpose, privacy: .public) shortcut registration failed for \(self.model.shortcut(for: action).display, privacy: .public)")
-        }
         #if DEBUG
         // Development: `--args -WispPreview listening` shows a notch state without the microphone.
         if let state = UserDefaults.standard.string(forKey: "WispPreview"), let phase = Model.Phase(rawValue: state.capitalized) {
@@ -158,6 +140,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         if UserDefaults.standard.bool(forKey: "WispCleanupEval") { cleanupEval(); return }
         if UserDefaults.standard.bool(forKey: "WispNotesEval") { notesEval(); return }
         if let path = UserDefaults.standard.string(forKey: "WispImportEval") { importEval(path); return }
+        if let path = UserDefaults.standard.string(forKey: "WispVoicesEval") { VoiceModel.eval(path); return }
         if let directory = UserDefaults.standard.string(forKey: "WispMixTest") { mixTest(in: directory); return }
         if let directory = UserDefaults.standard.string(forKey: "WispSnapshotPages") { snapshotPages(to: directory); return }
         if let directory = UserDefaults.standard.string(forKey: "WispSnapshotAnalytics") { snapshotAnalytics(to: directory); return }
@@ -166,6 +149,11 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         #endif
         capsule = CapsuleController(model: model, notetaker: model.notetaker)
         notesWidget = NotesWidgetController(notetaker: model.notetaker)
+        model.notetaker.onOpenNote = { [weak self] id in
+            NotesLibrary.shared.selected = id
+            self?.model.requestedTab = "Notes"
+            self?.openWindow()
+        }
         // Until the welcome guide is finished, every launch reopens it where it was left.
         if !model.onboarded {
             openWindow()
@@ -175,6 +163,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
+                self?.hotkeys.resetFnGesture()
                 self?.model.cancel(); self?.model.hideIdle()
                 // Audio stops while asleep; end the meeting cleanly so it becomes a draft.
                 if self?.model.notetaker.isRecording == true { await self?.model.notetaker.stop() }
@@ -282,9 +271,20 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         let canvas = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: height > 0 ? height : 680), styleMask: [.borderless], backing: .buffered, defer: false)
         canvas.contentView = NSHostingView(rootView: MainView(model: model))
         canvas.orderFrontRegardless()
+        let day: TimeInterval = 86_400, now = Date()
+        NotesLibrary.shared.preview([
+            SavedNote(id: "1", title: "Mobile launch moves to Friday", startedAt: now - 2 * 3600, duration: 1840, source: "Google Meet",
+                      document: "Summary\n- QA found two crash bugs in checkout on older Android phones\n- Launch moves from Thursday to Friday\n\nDecisions\n- Ship Friday after a QA sign-off\n\nAction items\n- Priya: fix the checkout crash, Wednesday\n- You: tell marketing about the new date\n\nTranscript\nOthers: QA found two crash bugs in checkout on older Android phones.\n\nYou: Then let’s move the launch to Friday and give them two more days.",
+                      audio: [], savedAt: now),
+            SavedNote(id: "2", title: "Pricing review with finance", startedAt: now - day, duration: 2710, source: "Zoom",
+                      document: "Summary\n- Pro plan goes to $12 a month from January", audio: ["Recording.m4a"], savedAt: now),
+            SavedNote(id: "3", title: "Hiring plan for Q1", startedAt: now - 3 * day, duration: 960, source: "Desktop",
+                      document: "Summary\n- Two engineers and one designer before March", audio: [], savedAt: now),
+        ])
         Task { @MainActor in
-            for tab in ["Home", "Dictionary", "Settings"] {
-                model.requestedTab = tab
+            for tab in ["Home", "Notes", "Note", "Dictionary", "Settings"] {
+                if tab == "Note" { NotesLibrary.shared.selected = "1" }
+                model.requestedTab = tab == "Note" ? "Notes" : tab
                 try? await Task.sleep(for: .seconds(1.5))
                 guard let view = canvas.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
                 view.cacheDisplay(in: view.bounds, to: rep)
@@ -325,6 +325,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     private func importEval(_ path: String) {
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("WispImportEval-\(UUID().uuidString)")
         Notetaker.meetingsFolder = scratch
+        NotesLibrary.folder = scratch.appendingPathComponent("Notes")
         setvbuf(stdout, nil, _IOLBF, 0)
         let notetaker = model.notetaker
         var shown = -10
@@ -350,6 +351,16 @@ typealias ViewState<Value> = SwiftUI.State<Value>
                 print("recorded \(draft.startedAt.formatted()) · \(Notetaker.durationLabel(draft.duration)) · attachments: \(sizes.isEmpty ? "none" : sizes.joined(separator: ", "))")
                 print("left in the session folder: \((try? FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()) ?? [])")
                 print(draft.title + "\n\n" + draft.document)
+                // Then Save, as the widget does, into a scratch Notes library, and read it back as the Notes tab would.
+                notetaker.destination = .wisp
+                await notetaker.save()
+                let library = NotesLibrary.shared
+                library.load()
+                if let note = library.notes.first {
+                    let saved = NotesLibrary.folder.appendingPathComponent(note.id)
+                    print("== saved in Wisp: \(note.title) | \(NotesLibrary.metadata(note.startedAt, note.duration, note.source)) | audio \(note.audio)")
+                    print("note folder: \((try? FileManager.default.contentsOfDirectory(atPath: saved.path).sorted()) ?? []), meeting folder left: \(FileManager.default.fileExists(atPath: folder.path))")
+                } else { print("== not saved: \(notetaker.problem ?? "no note in the library")") }
             } else { print("(no draft)") }
             notetaker.discard()
             try? FileManager.default.removeItem(at: scratch)

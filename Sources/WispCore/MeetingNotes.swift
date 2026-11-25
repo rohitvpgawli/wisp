@@ -8,7 +8,13 @@ public enum MeetingNotes {
         /// Seconds from the start of the meeting.
         public var start: Double
         public var text: String
-        public init(speaker: Speaker, start: Double, text: String) { self.speaker = speaker; self.start = start; self.text = text }
+        /// Which voice on this side said it (1, 2…), when `Voices.label` told several apart; nil keeps the side's name.
+        public var voice: Int?
+        public init(speaker: Speaker, start: Double, text: String, voice: Int? = nil) {
+            self.speaker = speaker; self.start = start; self.text = text; self.voice = voice
+        }
+        /// The name in the transcript: "You", "Others", or "Speaker 2" once voices are told apart.
+        public var name: String { voice.map { "Speaker \($0)" } ?? speaker.rawValue }
     }
     public struct Notes: Equatable, Sendable {
         public var title: String
@@ -27,11 +33,11 @@ public enum MeetingNotes {
         var merged: [Line] = []
         for line in withoutEcho(lines).sorted(by: { $0.start < $1.start }) {
             for text in paragraphs(line.text, maxWords: maxWords) {
-                if var last = merged.last, last.speaker == line.speaker, words(last.text) + words(text) <= maxWords {
+                if var last = merged.last, last.speaker == line.speaker, last.voice == line.voice, words(last.text) + words(text) <= maxWords {
                     last.text += " " + text
                     merged[merged.count - 1] = last
                 } else {
-                    merged.append(Line(speaker: line.speaker, start: line.start, text: text))
+                    merged.append(Line(speaker: line.speaker, start: line.start, text: text, voice: line.voice))
                 }
             }
         }
@@ -96,10 +102,15 @@ public enum MeetingNotes {
         return pieces
     }
 
-    /// One paragraph per line. Speakers are named only when both sides spoke.
+    /// One paragraph per line. Speakers are named only when more than one spoke.
     public static func transcript(_ lines: [Line]) -> [String] {
-        let labeled = Set(lines.map(\.speaker)).count > 1
-        return lines.map { labeled ? "\($0.speaker.rawValue): \($0.text)" : $0.text }
+        let labeled = Set(lines.map(\.name)).count > 1
+        return lines.map { labeled ? "\($0.name): \($0.text)" : $0.text }
+    }
+
+    /// Whether a transcript line starts with a speaker's name: "You", "Others" or "Speaker 2".
+    public static func isSpeakerName(_ name: String) -> Bool {
+        name == Speaker.me.rawValue || name == Speaker.them.rawValue || name.range(of: #"^Speaker \d{1,2}$"#, options: .regularExpression) != nil
     }
 
     /// Pieces of at most about `words` words, split between paragraphs, so each fits the on-device model's context.
@@ -151,14 +162,19 @@ public enum MeetingNotes {
         return notes
     }
 
-    /// "Wisp-2026-10-11 15:41- Launch sync": sorts by date in Notes, and says where it came from.
+    /// The note's title: the meeting's gist ("Launch sync"), as the notes writer or the calendar named it. The date and
+    /// source show beside it, so they aren't repeated here. Without a topic: "Meeting on Oct 11".
     public static func title(topic: String, date: Date, timeZone: TimeZone = .current) -> String {
+        var topic = topic.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"“”.*#")))
+        // An old-style "Wisp-2026-10-11 15:41- " prefix (drafts from before) is dropped.
+        if let prefix = topic.range(of: #"^Wisp-\d{4}-\d{2}-\d{2} \d{2}:\d{2}- ?"#, options: .regularExpression) { topic.removeSubrange(prefix) }
+        if topic.count > 80 { topic = String(topic.prefix(80)).trimmingCharacters(in: .whitespaces) }
+        guard topic.isEmpty || topic == "Meeting" else { return topic }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = timeZone
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        let topic = topic.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"."))).prefix(80)
-        return "Wisp-\(formatter.string(from: date))- \(topic.isEmpty ? "Meeting" : String(topic))"
+        formatter.dateFormat = "MMM d"
+        return "Meeting on \(formatter.string(from: date))"
     }
 
     /// The note as plain text the person can correct before saving: an optional notice, the notes, then the transcript.
@@ -179,7 +195,7 @@ public enum MeetingNotes {
     static let headings: Set<String> = ["summary", "decisions", "action items", "transcript", "notes", "key points", "next steps"]
 
     /// Apple Notes HTML for a document as edited: known headings (or `#` lines) become headings, `- ` lines become lists,
-    /// and "You:" / "Others:" are bold. Notes takes the note's title from the first line.
+    /// and speaker names ("You:", "Others:", "Speaker 2:") are bold. Notes takes the note's title from the first line.
     public static func html(title: String, subtitle: String, document: String) -> String {
         var html = "<div><h1>\(escape(title))</h1></div><div>\(escape(subtitle))</div>"
         var inList = false
@@ -196,7 +212,7 @@ public enum MeetingNotes {
                 html += "<li>\(escape(String(line.dropFirst(2))))</li>"
             } else {
                 closeList()
-                if let colon = line.firstIndex(of: ":"), [Speaker.me.rawValue, Speaker.them.rawValue].contains(String(line[..<colon])) {
+                if let colon = line.firstIndex(of: ":"), isSpeakerName(String(line[..<colon])) {
                     html += "<div><b>\(escape(String(line[..<colon])))</b>\(escape(String(line[colon...])))</div><div><br></div>"
                 } else {
                     html += "<div>\(escape(line))</div>"

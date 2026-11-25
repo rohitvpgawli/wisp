@@ -31,8 +31,9 @@ struct SavedState: Codable {
 
 @MainActor final class Model: ObservableObject {
     enum Phase: String { case delivered = "Paste sent", ready = "Ready", preparing = "Preparing", listening = "Listening", finishing = "Finishing", review = "Review", recovery = "Text saved" }
-    /// How long the shortcut must be held before release means "finish" rather than "keep listening hands-free".
-    static let holdThreshold: TimeInterval = 0.5
+    enum DictationMode { case handsFree, pushToTalk, continuous }
+    /// Command mode keeps its tap-or-hold shortcut.
+    private static let commandHoldThreshold: TimeInterval = 0.5
     /// Hands-free dictation is dismissed if nothing is heard for this long after the recognizer is ready.
     static let noSpeechTimeout: TimeInterval = 8
     /// A hands-free session ends quietly after this long without speech once something has been inserted.
@@ -49,6 +50,7 @@ struct SavedState: Codable {
     @Published var copied = false
     /// True while the shortcut is physically held (push-to-talk). Auto-stop waits until it is released.
     @Published var held = false
+    @Published private(set) var dictationMode: DictationMode = .handsFree
     @Published var phase: Phase = .ready
     /// Everything recognized so far; `volatileTail` is the trailing part that may still be revised.
     @Published var transcript = ""
@@ -71,10 +73,6 @@ struct SavedState: Codable {
     @Published var requestedTab: String?
     private var idleTimer: Task<Void, Never>?
     @Published var saved = SavedState()
-    @Published var shortcut: Shortcut = Model.loadShortcut(key: "shortcut", fallback: .standard)
-    @Published var notesShortcut: Shortcut = Model.loadShortcut(key: "notesShortcut", fallback: .notesStandard)
-    @Published var pasteLastShortcut: Shortcut = Model.loadShortcut(key: "pasteLastShortcut", fallback: .pasteLastStandard)
-    @Published var commandShortcut: Shortcut = Model.loadShortcut(key: "commandShortcut", fallback: .commandStandard)
     @Published var pauseDuration = UserDefaults.standard.object(forKey: "pauseDuration") as? Double ?? 1.5 { didSet { UserDefaults.standard.set(pauseDuration, forKey: "pauseDuration") } }
     /// Languages the person dictates in (BCP-47), at most two. With two, each sentence goes to the more confident recognizer.
     @Published var languages: [String] = UserDefaults.standard.stringArray(forKey: "languages") ?? [Locale.preferredLanguages.first ?? "en-US"] {
@@ -134,8 +132,6 @@ struct SavedState: Codable {
     var showHUD: (() -> Void)?
     var hideHUD: (() -> Void)?
     /// Registers a global shortcut for one action; false when another app owns it.
-    var registerShortcut: ((Shortcut, HotkeyAction) -> Bool)?
-    var suspendShortcut: ((HotkeyAction) -> Void)?
     /// Meeting notes, started from the bottom launcher or the menu bar.
     let notetaker = Notetaker()
     /// Wisp Notes is starting or recording.
@@ -145,8 +141,9 @@ struct SavedState: Codable {
     private let smartCleanup = SmartCleanup()
     private let rewriter = Rewriter()
     /// Command mode: the text selected when the shortcut was pressed, and its field. The spoken words are the instruction.
-    private var command: (selection: String, destination: Insertion.Destination)?
-    private var pendingCommand: (selection: String, destination: Insertion.Destination)?
+    /// `selection` is nil when the app doesn't expose it through Accessibility; it is copied with ⌘C once the instruction is said.
+    private var command: (selection: String?, destination: Insertion.Destination)?
+    private var pendingCommand: (selection: String?, destination: Insertion.Destination)?
     /// True during a command-mode session, for the notch's wording.
     @Published private(set) var isCommand = false
     /// The notch is showing a one-line note (nothing to copy), e.g. "Select some text first".
@@ -163,9 +160,9 @@ struct SavedState: Codable {
     private var destination: Insertion.Destination?
     private var token = UUID()
     private var pendingStop = false
-    private var holdStart: Date?
+    private var commandHoldStart: Date?
     /// Tracks the physical key so auto-repeat presses while holding aren't read as "press again to finish".
-    private var keyDown = false
+    private var commandKeyDown = false
     private var startTask: Task<Void, Never>?
     private var watchdog: Task<Void, Never>?
     private var endpointer: Task<Void, Never>?
@@ -197,6 +194,11 @@ struct SavedState: Codable {
     static let noTarget = "Copy when done"
     private let path = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Wisp/state.json")
     var active: Bool { [.preparing, .listening, .finishing].contains(phase) }
+    var voiceGlowLevel: Double {
+        guard phase == .listening else { return 0 }
+        if isPreview { return audioLevel }
+        return min(1, max(0, (audioLevel - noiseGate.floor - 0.15) / 0.35))
+    }
     /// Review and copy-only modes handle one dictation at a time; otherwise a pause inserts the sentence and listening continues.
     var smartCleanupAvailable: Bool { smartCleanup.isAvailable }
     var continuous: Bool { !reviewFirst && !copyOnly && command == nil }
@@ -224,6 +226,10 @@ struct SavedState: Codable {
             if !saved.history.isEmpty { persist() }
         }
         message = idleMessage
+        // Music and Spotify pause while Wisp listens, and resume after (Settings → Pause music while you speak).
+        $phase.map { [.preparing, .listening].contains($0) }.removeDuplicates().dropFirst()
+            .sink { listening in if listening { MediaPause.shared.hold("dictation") } else { MediaPause.shared.release("dictation") } }
+            .store(in: &subscriptions)
         // While Wisp Notes records, the notch shows only that (a red waveform) and dictation stays off.
         notetaker.$state.map { state -> Bool in
             switch state { case .starting, .recording: return true; default: return false }
@@ -232,6 +238,7 @@ struct SavedState: Codable {
         .sink { [weak self] active in
             guard let self else { return }
             notesActive = active
+            if active { MediaPause.shared.hold("notes") } else { MediaPause.shared.release("notes") }
             if active {
                 if self.active { cancel() }
                 idleTimer?.cancel(); idleVisible = false
@@ -289,86 +296,52 @@ struct SavedState: Codable {
         if let index = languages.firstIndex(of: id) { if languages.count > 1 { languages.remove(at: index) } }
         else { languages = Array((languages + [id]).suffix(WispCore.Languages.maxSelected)) }
     }
-    var idleMessage: String { "Press \(shortcut.display) to dictate." }
+    var idleMessage: String { "Hold \(Hotkeys.pushToTalkKey) to dictate." }
 
     // MARK: Shortcut
 
-    func press() {
-        guard !keyDown else { return }
-        keyDown = true
-        // Wisp Notes is recording: the shortcut does nothing.
+    func startPushToTalk() {
+        begin(mode: .pushToTalk)
+    }
+
+    func releasePushToTalk() {
+        guard dictationMode == .pushToTalk, held else { return }
+        finish()
+    }
+
+    /// A key went down while Fn was held to talk (Fn + Delete, Fn + arrows): Fn was a modifier, not dictation.
+    /// Drop the session if nothing has been said yet; once words exist, the release still inserts them.
+    func keyWhileTalking() {
+        guard dictationMode == .pushToTalk, held, !isPreview, transcript.isEmpty, volatileTail.isEmpty else { return }
+        Log.app.info("Fn used with another key; cancelling the push-to-talk session")
+        cancel()
+    }
+
+    func toggleContinuous() {
         guard !notesActive else { return }
-        if active { holdStart = nil; held = false; finish(); return }
-        holdStart = Date(); held = true
-        begin()
-    }
-    func release() {
-        keyDown = false
-        guard let start = holdStart else { return }
-        holdStart = nil; held = false
-        guard active else { return }
-        if Date().timeIntervalSince(start) >= Self.holdThreshold { finish() }
-        else { lastEvidence = Date(); lastWords = Date() }   // A tap: keep listening hands-free; the pause clock starts now.
-    }
-    func shortcut(for action: HotkeyAction) -> Shortcut {
-        switch action {
-        case .dictate: return shortcut
-        case .notes: return notesShortcut
-        case .pasteLast: return pasteLastShortcut
-        case .command: return commandShortcut
+        if active && !isPreview {
+            if dictationMode == .pushToTalk && held && !pendingStop {
+                // Fn was held before O. Keep the microphone and the words already captured.
+                dictationMode = .continuous
+                held = false
+            } else {
+                finish()
+            }
+        } else {
+            begin(mode: .continuous)
         }
-    }
-    static func defaultShortcut(for action: HotkeyAction) -> Shortcut {
-        switch action {
-        case .dictate: return .standard
-        case .notes: return .notesStandard
-        case .pasteLast: return .pasteLastStandard
-        case .command: return .commandStandard
-        }
-    }
-    private static func shortcutKey(for action: HotkeyAction) -> String {
-        switch action {
-        case .dictate: return "shortcut"
-        case .notes: return "notesShortcut"
-        case .pasteLast: return "pasteLastShortcut"
-        case .command: return "commandShortcut"
-        }
-    }
-    /// Validates, registers, and saves a new shortcut. Returns an explanation when it can't be used.
-    func setShortcut(_ new: Shortcut, for action: HotkeyAction = .dictate) -> String? {
-        let current = shortcut(for: action)
-        if let problem = new.problem { _ = registerShortcut?(current, action); return problem }
-        if let other = HotkeyAction.allCases.first(where: { $0 != action && shortcut(for: $0) == new }) {
-            _ = registerShortcut?(current, action)
-            return "\(new.display) is already used for \(other.purpose). Try a different combination."
-        }
-        guard registerShortcut?(new, action) ?? false else {
-            _ = registerShortcut?(current, action)
-            return "\(new.display) is already used by another app. Try a different combination."
-        }
-        switch action {
-        case .dictate: shortcut = new
-        case .notes: notesShortcut = new
-        case .pasteLast: pasteLastShortcut = new
-        case .command: commandShortcut = new
-        }
-        if let data = try? JSONEncoder().encode(new) { UserDefaults.standard.set(data, forKey: Self.shortcutKey(for: action)) }
-        if phase == .ready { message = idleMessage }
-        return nil
-    }
-    private static func loadShortcut(key: String, fallback: Shortcut) -> Shortcut {
-        guard let data = UserDefaults.standard.data(forKey: key), let stored = try? JSONDecoder().decode(Shortcut.self, from: data) else { return fallback }
-        return stored
     }
 
     // MARK: Dictation
 
-    func begin() {
+    func begin(mode: DictationMode = .handsFree) {
         guard !active || isPreview, !notesActive else { return }
         idleTimer?.cancel(); idleVisible = false
         let command = pendingCommand; pendingCommand = nil
         // A new press always starts fresh, dismissing any result still on screen.
         if phase != .ready || isPreview { reset() }
+        dictationMode = mode
+        held = mode == .pushToTalk || command != nil
         if cleanup && aiCorrections { smartCleanup.prewarm() }
         self.command = command; isCommand = command != nil
         if command != nil { rewriter.prewarm() }
@@ -399,7 +372,7 @@ struct SavedState: Codable {
             }
         }
     }
-    /// Hands-free auto-stop. Runs only while the shortcut is not held.
+    /// Inserts at pauses and ends idle hands-free sessions.
     private func startEndpointing(_ session: UUID) {
         endpointer = Task {
             while !Task.isCancelled, token == session, phase == .listening {
@@ -408,8 +381,9 @@ struct SavedState: Codable {
                 if isPreview || committing { continue }
                 let quiet = sentencesInserted > 0 || !unplaced.isEmpty ? Self.sessionIdleTimeout : Self.noSpeechTimeout
                 // Mid-sentence, sound counts as still talking; between sentences, only new words do.
+                let manual = dictationMode == .continuous
                 switch Endpointing.decide(now: Date(), lastEvidence: transcript.isEmpty ? lastWords : lastEvidence, hasText: !transcript.isEmpty, recognizerReadyAt: recognizerReadyAt,
-                                          held: held, pause: pauseDuration, noSpeechTimeout: quiet) {
+                                          held: held || (manual && !continuous), pause: pauseDuration, noSpeechTimeout: manual ? .infinity : quiet) {
                 case .listen(let progress): if pauseProgress != progress { pauseProgress = progress }
                 case .finish:
                     if continuous { await commitSentence(session) } else { finish(); return }
@@ -425,8 +399,8 @@ struct SavedState: Codable {
     /// Microphone level drives the waveform, and stands in for voice activity only when Apple's detector isn't reporting.
     private func heard(level: Double) {
         guard phase == .listening || phase == .preparing else { return }
-        audioLevel = level
         if noiseGate.isSpeech(level) && !detectorReporting { lastEvidence = Date() }
+        audioLevel = level
     }
     /// A pause in a hands-free session: insert the sentence and keep listening for the next one.
     private func commitSentence(_ session: UUID) async {
@@ -552,13 +526,13 @@ struct SavedState: Codable {
             Log.insertion.info("Names on screen in \(target.name, privacy: .public): \(terms.count, privacy: .public)")
         }
     }
-    /// Re-reads the field 8 and 30 seconds after a paste. One word the person retyped into a name becomes a dictionary word.
+    /// Re-reads the field 8, 30 and 90 seconds after a paste. One word the person retyped into a name becomes a dictionary word.
     /// Only the learned word is kept; the field's text is compared and dropped.
     private func watchForCorrection(_ piece: String, in target: Insertion.Destination) {
         let inserted = piece.trimmingCharacters(in: .whitespacesAndNewlines)
         guard target.element != nil, Usage.wordCount(inserted) >= 3 else { return }
         Task {
-            for wait in [8.0, 22.0] {
+            for wait in [8.0, 22.0, 60.0] {
                 try? await Task.sleep(for: .seconds(wait))
                 guard learnCorrections, let field = FieldReader.text(of: target) else { return }
                 if let entry = Corrections.learned(inserted: inserted, field: field, isWord: Self.isDictionaryWord) { learn(entry); return }
@@ -826,20 +800,41 @@ struct SavedState: Codable {
 
     /// Command mode's shortcut: with text selected, starts listening for an instruction ("make this friendlier").
     func commandPress() {
-        guard !keyDown, !notesActive else { return }
-        if active { press(); return }   // A second press finishes, as in dictation.
+        guard !commandKeyDown, !notesActive else { return }
+        commandKeyDown = true
+        if active { finish(); return }
         guard Insertion.trusted else { Insertion.requestPermission(); note("Turn on Accessibility for Wisp so command mode can read your selection."); return }
-        guard let target = Insertion.capture(), let selection = Rewriter.selectedText(in: target) else {
-            note("Select some text first, then press \(commandShortcut.display) and say how to change it."); return
+        guard let target = Insertion.capture() else {
+            note("Select some text first, then press \(Hotkeys.commandLabel) and say how to change it."); return
         }
+        // Chrome pages, Electron apps and others don't report the selection; it's copied after the instruction instead.
+        let selection = Rewriter.selectedText(in: target)
         guard rewriter.isAvailable else { note("Command mode needs Apple Intelligence, which isn’t available on this Mac right now."); return }
         pendingCommand = (selection, target)
-        press()
+        begin()
+        commandHoldStart = Date()
     }
-    func commandRelease() { release() }
+    func commandRelease() {
+        commandKeyDown = false
+        guard let start = commandHoldStart else { return }
+        commandHoldStart = nil; held = false
+        guard active else { return }
+        if Date().timeIntervalSince(start) >= Self.commandHoldThreshold { finish() }
+        else { lastEvidence = Date(); lastWords = Date() }
+    }
     /// The rewrite ends in review, so nothing replaces the selection until Insert.
-    private func rewrite(_ selection: String, instruction: String, locale: String, session: UUID) async {
+    private func rewrite(_ known: String?, instruction: String, locale: String, session: UUID) async {
         guard TextProcessor.hasWords(instruction) else { cancel(); return }
+        var selection = known
+        if selection == nil {
+            await Insertion.waitForModifierRelease()
+            guard token == session else { return }
+            selection = await Insertion.copySelection()
+            guard token == session, phase == .finishing else { return }
+        }
+        guard let selection else {
+            cancel(); note("Select some text first, then press \(Hotkeys.commandLabel) and say how to change it."); return
+        }
         message = "Rewriting…"
         speech.note(["event": "command", "instruction": instruction])
         let result = await rewriter.rewrite(selection, instruction: Segmenting.tidy(instruction), locale: locale)
@@ -923,12 +918,12 @@ struct SavedState: Codable {
         transcript = ""; volatileTail = ""; recognizerReadyAt = nil; detectorReporting = false; noiseGate = NoiseGate()
         committing = false; finishRequested = false; sessionEntry = nil; lastInserted = nil; unplaced = []; permissionAsked = false; sentencesInserted = 0; justInserted = false; justRemoved = false; receipt = nil; languageHintShown = false; needsTarget = false; sentenceStart = nil
         command = nil; isCommand = false; isNotice = false; droppedPeriod = false; screenTerms = []; sessionText = ""
+        dictationMode = .handsFree; commandHoldStart = nil; held = false
     }
     /// Ends whatever is happening and rests in the idle pill (or hides completely after a preview).
     func cancel() {
         let wasPreview = isPreview
         reset()
-        holdStart = nil; held = false
         phase = .ready; message = idleMessage
         if wasPreview { hideIdle() } else { showIdle() }
     }
@@ -951,7 +946,7 @@ struct SavedState: Codable {
     func recover(_ error: String) {
         Log.app.error("Recovered from failure: \(error, privacy: .public)")
         token = UUID(); watchdog?.cancel(); endpointer?.cancel(); speech.cancel()
-        held = false; holdStart = nil; pauseProgress = 0; volatileTail = ""; committing = false; finishRequested = false; justInserted = false
+        held = false; commandHoldStart = nil; pauseProgress = 0; volatileTail = ""; committing = false; finishRequested = false; justInserted = false
         phase = .recovery; message = FriendlyError.message(error); showHUD?()
     }
     #if DEBUG

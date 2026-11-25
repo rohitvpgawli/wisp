@@ -5,15 +5,19 @@ import SwiftUI
 import WispCore
 
 /// Notices when a call app starts using the microphone (Core Audio's process list, macOS 14.2+), so Wisp can offer to take
-/// notes. Checked every 1.5 s, a handful of property reads; Wisp's own use of the microphone never counts.
+/// notes. Checked every 1.5 s, a handful of property reads; Wisp's own use of the microphone never counts. A browser counts
+/// only once one of its windows shows a meeting service (Google Meet, Teams, Zoom…), read through Accessibility off the main
+/// thread and checked again each time while it records, since the call's tab may not be in front yet.
 @MainActor final class CallWatch {
     static let enabledKey = "notesOfferOnCalls"
     static var enabled: Bool { UserDefaults.standard.object(forKey: enabledKey) == nil || UserDefaults.standard.bool(forKey: enabledKey) }
-    /// A call app started using the microphone: its name and bundle ID. Once per call.
+    /// A call started: its name ("Zoom", "Google Meet") and the bundle ID of the app it runs in. Once per call.
     var onStart: ((String, String) -> Void)?
-    /// It stopped: the call is over.
+    /// That app stopped using the microphone: the call is over. Its bundle ID.
     var onEnd: ((String) -> Void)?
+    /// Calls offered, by app bundle ID, until that app stops using the microphone.
     private var active: [String: String] = [:]
+    private var checking = false
     private var timer: Timer?
 
     func start() {
@@ -22,23 +26,63 @@ import WispCore
 
     private func look() {
         guard Self.enabled else { active = [:]; return }
-        let now = Self.callsUsingMicrophone()
-        for (name, id) in now where active[name] == nil { onStart?(name, id) }
-        for name in active.keys where now[name] == nil { onEnd?(name) }
-        active = now
-    }
-
-    /// Call apps using the microphone right now, by name, with the bundle ID of the process that's using it.
-    static func callsUsingMicrophone() -> [String: String] {
-        var calls: [String: String] = [:]
-        for process in audioProcesses() where uint(process, kAudioProcessPropertyIsRunningInput) == 1 {
-            guard let id = bundleID(process), let name = CallApps.name(forBundleID: id) else { continue }
-            calls[name] = id
+        let recording = Self.appsUsingMicrophone()
+        for id in active.keys where recording[id] == nil { onEnd?(id) }
+        active = active.filter { recording[$0.key] != nil }
+        let new = recording.values.filter { active[$0.id] == nil }
+        for app in new where !app.browser { found(app.name, in: app.id) }
+        let browsers = new.filter(\.browser)
+        guard !browsers.isEmpty, !checking else { return }
+        checking = true
+        Task { [weak self] in
+            let calls = await Task.detached(priority: .utility) {
+                browsers.compactMap { app in Self.windowTitles(of: app.id).flatMap { CallApps.call(app: app, titles: $0) }.map { (app.id, $0) } }
+            }.value
+            guard let self else { return }
+            checking = false
+            guard Self.enabled else { return }
+            for (id, name) in calls { found(name, in: id) }
         }
-        return calls
     }
 
-    private static func audioProcesses() -> [AudioObjectID] {
+    private func found(_ name: String, in id: String) {
+        guard active[id] == nil else { return }
+        active[id] = name
+        onStart?(name, id)
+    }
+
+    /// Call apps and browsers using the microphone right now, by app bundle ID.
+    nonisolated static func appsUsingMicrophone() -> [String: CallApps.App] {
+        var apps: [String: CallApps.App] = [:]
+        for process in audioProcesses() where uint(process, kAudioProcessPropertyIsRunningInput) == 1 {
+            guard let id = bundleID(process), let app = CallApps.app(forBundleID: id) else { continue }
+            apps[app.id] = app
+        }
+        return apps
+    }
+
+    /// The titles of an app's windows through Accessibility (empty without it), with a short timeout so a busy browser
+    /// can't hold the check up; nil when the app isn't running (Safari's WebKit process also serves other apps' web views).
+    nonisolated static func windowTitles(of id: String) -> [String]? {
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+        guard !running.isEmpty else { return nil }
+        guard AXIsProcessTrusted() else { return [] }
+        return running.flatMap { app -> [String] in
+            let element = AXUIElementCreateApplication(app.processIdentifier)
+            AXUIElementSetMessagingTimeout(element, 0.25)
+            var windows: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &windows) == .success,
+                  let windows = windows as? [AXUIElement] else { return [] }
+            return windows.compactMap { window in
+                AXUIElementSetMessagingTimeout(window, 0.25)
+                var title: CFTypeRef?
+                guard AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &title) == .success else { return nil }
+                return title as? String
+            }
+        }
+    }
+
+    nonisolated private static func audioProcesses() -> [AudioObjectID] {
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var size: UInt32 = 0
         let system = AudioObjectID(kAudioObjectSystemObject)
@@ -48,14 +92,14 @@ import WispCore
         return list
     }
 
-    private static func uint(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> UInt32? {
+    nonisolated private static func uint(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> UInt32? {
         var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var value: UInt32 = 0
         var size = UInt32(MemoryLayout<UInt32>.size)
         return AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr ? value : nil
     }
 
-    private static func bundleID(_ object: AudioObjectID) -> String? {
+    nonisolated private static func bundleID(_ object: AudioObjectID) -> String? {
         var address = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyBundleID, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var value: Unmanaged<CFString>?
         var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
@@ -71,6 +115,8 @@ import WispCore
     private let glass = NSGlassEffectView()
     private let hit = HitView(frame: .zero)
     private(set) var app: String?
+    /// The bundle ID of the app the offered call runs in, so the offer goes when that call ends.
+    private(set) var appID: String?
     private var timeout: Task<Void, Never>?
     static let size = CGSize(width: 340, height: 92)
     static let radius: CGFloat = 22
@@ -92,7 +138,8 @@ import WispCore
 
     func show(app: String, bundleID: String, start: @escaping () -> Void) {
         self.app = app
-        let view = CallOfferView(app: app, icon: Self.icon(app: app, bundleID: bundleID),
+        appID = bundleID
+        let view = CallOfferView(app: app, icon: Self.icon(bundleID: bundleID),
                                  start: { [weak self] in self?.hide(); start() }, dismiss: { [weak self] in self?.hide() })
         let host = NotesHostingView(rootView: view)
         host.sizingOptions = []
@@ -113,32 +160,31 @@ import WispCore
     func hide() {
         timeout?.cancel(); timeout = nil
         guard app != nil else { return }
-        app = nil
+        app = nil; appID = nil
         NSAnimationContext.runAnimationGroup({ $0.duration = 0.15; panel.animator().alphaValue = 0 }) { [panel] in
             MainActor.assumeIsolated { panel.orderOut(nil) }
         }
     }
 
-    /// The call app's own icon: helpers (Chrome's, Safari's GPU process, FaceTime's call service) use the app's.
-    private static func icon(app: String, bundleID: String) -> NSImage? {
-        let main = ["FaceTime": "com.apple.FaceTime", "Safari": "com.apple.Safari", "Chrome": "com.google.Chrome"][app] ?? bundleID
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: main) else { return nil }
+    /// The call app's own icon (`CallApps` maps helpers to their app: Chrome's, Safari's GPU process, FaceTime's call service).
+    private static func icon(bundleID: String) -> NSImage? {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return nil }
         return NSWorkspace.shared.icon(forFile: url.path)
     }
 
     #if DEBUG
     /// `-WispSnapshotCallOffer <dir>`: the card for an app call and a browser call, light and dark, then quit.
     static func snapshot(to folder: String) {
-        for (app, id) in [("Zoom", "us.zoom.xos"), ("Chrome", "com.google.Chrome")] {
+        for (app, id) in [("Zoom", "us.zoom.xos"), ("Google Meet", "com.google.Chrome"), ("Chrome", "com.google.Chrome")] {
             for dark in [false, true] {
-                let view = CallOfferView(app: app, icon: icon(app: app, bundleID: id), start: {}, dismiss: {})
+                let view = CallOfferView(app: app, icon: icon(bundleID: id), start: {}, dismiss: {})
                     .frame(width: size.width, height: size.height)
                     .background(Color(nsColor: dark ? .windowBackgroundColor : .white), in: RoundedRectangle(cornerRadius: radius))
                     .environment(\.colorScheme, dark ? .dark : .light)
                 let renderer = ImageRenderer(content: view)
                 renderer.scale = 2
                 if let image = renderer.nsImage, let tiff = image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-                    try? png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("call-offer-\(app.lowercased())\(dark ? "-dark" : "").png"))
+                    try? png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("call-offer-\(app.lowercased().replacingOccurrences(of: " ", with: "-"))\(dark ? "-dark" : "").png"))
                 }
             }
         }

@@ -49,7 +49,7 @@ import MetricKit
         macOS \(ProcessInfo.processInfo.operatingSystemVersionString), \(machine())
         Accessibility: \(Insertion.trusted ? "on" : "off") · Microphone: \(AVCaptureDevice.authorizationStatus(for: .audio) == .authorized ? "on" : "off")
         Mode: \(mode) · Cleanup: \("\(model.cleanupLevel)".capitalized) · Pause: \(String(format: "%.1f", model.pauseDuration)) s
-        Languages: \(model.languages.joined(separator: ", ")) · Shortcut: \(model.shortcut.display)
+        Languages: \(model.languages.joined(separator: ", ")) · Shortcuts: \(Hotkeys.pushToTalkKey), \(Hotkeys.continuousLabel), \(Hotkeys.notesLabel)
         Crash reports kept: \(crashReportsOn ? "\(reports().count)" : "off")
         """
     }

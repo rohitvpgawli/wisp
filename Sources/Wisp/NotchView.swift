@@ -25,6 +25,64 @@ struct VoiceWave: View {
     }
 }
 
+private struct NotchGlow: View {
+    let outline: UnevenRoundedRectangle
+    let level: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private static let colors: [Color] = [
+        Color(red: 0.36, green: 0.53, blue: 1),
+        Color(red: 0.53, green: 0.76, blue: 1),
+        WispStyle.accent,
+        Color(red: 0.79, green: 0.56, blue: 1),
+        Color(red: 0.36, green: 0.53, blue: 1)
+    ]
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { frame in
+            let time = reduceMotion ? 0 : frame.date.timeIntervalSinceReferenceDate
+            let turn = time.truncatingRemainder(dividingBy: 5.2) / 5.2
+            let travel = turn + 0.03 * sin(turn * 2 * .pi)
+            Canvas { context, size in
+                let bounds = CGRect(origin: .zero, size: size)
+                let edge = outline.path(in: bounds.insetBy(dx: 1, dy: 1))
+                let gradient = GraphicsContext.Shading.conicGradient(Gradient(colors: Self.colors),
+                    center: CGPoint(x: bounds.midX, y: bounds.midY), angle: .degrees(turn * 360))
+                context.clip(to: outline.path(in: bounds))
+                context.drawLayer { rim in
+                    rim.opacity = 0.52
+                    rim.addFilter(.blur(radius: 5))
+                    rim.stroke(edge, with: gradient, lineWidth: 5)
+                }
+
+                // Follow the perimeter itself so the light travels through the corners and along the sides.
+                let leading = Self.arc(on: edge, start: travel, length: 0.17 + 0.06 * level)
+                let trailing = Self.arc(on: edge, start: (travel + 0.49).truncatingRemainder(dividingBy: 1), length: 0.13)
+                context.drawLayer { bloom in
+                    bloom.addFilter(.blur(radius: 8))
+                    bloom.stroke(leading, with: gradient, style: StrokeStyle(lineWidth: 15, lineCap: .round))
+                    bloom.stroke(trailing, with: gradient, style: StrokeStyle(lineWidth: 10, lineCap: .round))
+                }
+                context.drawLayer { highlights in
+                    highlights.addFilter(.blur(radius: 2.5))
+                    highlights.stroke(leading, with: gradient, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                    highlights.stroke(trailing, with: gradient, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                }
+            }
+        }
+        .opacity(0.12 + 0.88 * level)
+        .animation(reduceMotion ? nil : .easeOut(duration: level > 0 ? 0.12 : 0.36), value: level)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private static func arc(on edge: Path, start: Double, length: Double) -> Path {
+        let end = start + length
+        var arc = edge.trimmedPath(from: start, to: min(1, end))
+        if end > 1 { arc.addPath(edge.trimmedPath(from: 0, to: end - 1)) }
+        return arc
+    }
+}
+
 struct NotchHeader: View {
     let phase: Model.Phase
     let level: Double
@@ -67,7 +125,7 @@ struct NotchHeader: View {
                 .onTapGesture { if phase == .ready { expand() } }.accessibilityHidden(true)
             Button(action: stop) {
                 Group {
-                    if listening { VoiceWave(level: level) }
+                    if listening { VoiceWave(level: level, color: Color(red: 0.70, green: 0.64, blue: 1)) }
                     else if phase == .finishing { ProgressView().controlSize(.mini).tint(.white.opacity(0.6)) }
                     // Pinned to the header's height: a bare Color.clear takes all the height offered and stretched the notch.
                     else if phase == .delivered { Color.clear.frame(height: height) }
@@ -87,7 +145,7 @@ struct NotchHeader: View {
         case .recovery: return .orange
         case .listening where removed: return .white.opacity(0.8)
         case .listening where inserted: return Color(red: 0.54, green: 0.86, blue: 0.66)
-        case .listening, .preparing: return Color(red: 1, green: 0.38, blue: 0.45)
+        case .listening, .preparing: return Color(red: 0.70, green: 0.64, blue: 1)
         default: return Color(red: 0.54, green: 0.86, blue: 0.66)
         }
     }
@@ -187,7 +245,7 @@ struct HUDView: View {
     }
     /// The resting pill with its wings out.
     @MainActor static func compactWidth(_ model: Model, camera: CGFloat, attached: Bool) -> CGFloat {
-        gap(camera: camera, attached: attached, compact: true) + 2 * compactWing(model.shortcut.display)
+        gap(camera: camera, attached: attached, compact: true) + 2 * compactWing(Hotkeys.pushToTalkKey)
     }
     @MainActor static func isLive(_ model: Model) -> Bool {
         ([.listening, .finishing].contains(model.phase) || model.phase == .delivered && (model.receipt != nil || !model.message.isEmpty)) && !model.expanded
@@ -206,6 +264,9 @@ struct HUDView: View {
     var body: some View {
         let compact = Self.isCompact(model)
         let shape = Self.layoutWidth(for: model, full: width, camera: cameraWidth, attached: attached)
+        let outline = UnevenRoundedRectangle(topLeadingRadius: attached ? 0 : 18, bottomLeadingRadius: model.showsBody ? 22 : 14,
+                                             bottomTrailingRadius: model.showsBody ? 22 : 14, topTrailingRadius: attached ? 0 : 18,
+                                             style: .continuous)
         VStack(spacing: 0) {
             Group {
                 if model.notesActive && model.phase == .ready {
@@ -213,7 +274,7 @@ struct HUDView: View {
                 } else {
                     NotchHeader(phase: model.phase, level: model.audioLevel, startedAt: model.startedAt, preview: model.isPreview,
                                 cameraWidth: Self.gap(camera: cameraWidth, attached: attached, compact: compact), height: headerHeight,
-                                shortcut: model.shortcut.display, inserted: model.justInserted, removed: model.justRemoved, expand: {
+                                shortcut: Hotkeys.pushToTalkKey, inserted: model.justInserted, removed: model.justRemoved, expand: {
                         if model.phase == .ready { model.begin() } else { model.expanded.toggle() }
                     }, stop: {
                         if model.phase == .listening { model.finish() } else if model.phase == .ready { model.begin() } else { model.expanded.toggle() }
@@ -231,7 +292,12 @@ struct HUDView: View {
         }
         .frame(width: shape)
         .clipped()
-        .background(.black, in: UnevenRoundedRectangle(topLeadingRadius: attached ? 0 : 18, bottomLeadingRadius: model.showsBody ? 22 : 14, bottomTrailingRadius: model.showsBody ? 22 : 14, topTrailingRadius: attached ? 0 : 18, style: .continuous))
+        .background {
+            outline.fill(.black)
+            if model.phase == .listening {
+                NotchGlow(outline: outline, level: model.voiceGlowLevel)
+            }
+        }
         // One continuous shape: the pill springs wide when a session starts and settles back when it ends.
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.45, dampingFraction: 0.86), value: shape)
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.42, dampingFraction: 0.84), value: model.showsBody)
@@ -304,7 +370,8 @@ struct HUDView: View {
         }
         if model.phase == .finishing { return model.isCommand ? "Rewriting…" : model.copyOnly ? "Copying…" : model.reviewFirst ? "Preparing review…" : "Inserting…" }
         if !model.message.isEmpty && !model.isPreview { return model.message }
-        if model.held { return model.isCommand ? "Release when done" : "Release to insert" }
+        if model.held { return model.isCommand ? "Release when done" : "Release Fn to insert" }
+        if model.dictationMode == .continuous { return "\(Hotkeys.continuousLabel) to finish" }
         return "Pause to insert"
     }
 

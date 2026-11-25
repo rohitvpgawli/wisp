@@ -106,6 +106,38 @@ import Carbon
             board.writeObjects(items)
         }
     }
+    /// The frontmost app's selected text, read by sending ⌘C, for apps that don't expose the selection through Accessibility.
+    /// The person's clipboard is put back right after. Nil when nothing was selected or the copy didn't happen within 0.5 s.
+    static func copySelection() async -> String? {
+        guard trusted else { return nil }
+        let board = NSPasteboard.general
+        let previous: ClipboardItems
+        if let pending = pendingRestore, board.changeCount == pending.version { previous = pending.items }
+        else {
+            previous = board.pasteboardItems?.map { item in
+                item.types.compactMap { type -> (NSPasteboard.PasteboardType, Data)? in item.data(forType: type).map { (type, $0) } }
+            } ?? []
+        }
+        let before = board.changeCount
+        guard let source = CGEventSource(stateID: .privateState),
+              let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_C), keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_C), keyDown: false) else { return nil }
+        down.flags = .maskCommand; up.flags = .maskCommand
+        down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
+        for _ in 0..<20 where board.changeCount == before { try? await Task.sleep(for: .milliseconds(25)) }
+        guard board.changeCount != before else { return nil }
+        let text = board.string(forType: .string)
+        pendingRestore = nil
+        board.clearContents()
+        board.writeObjects(previous.map { entries in
+            let item = NSPasteboardItem()
+            for (type, data) in entries { item.setData(data, forType: type) }
+            return item
+        })
+        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.count <= Rewriter.maximumSelection else { return nil }
+        Log.insertion.info("Selection read by copying (\(text.count, privacy: .public) characters)")
+        return text
+    }
     /// The same app must still be frontmost. The focused element is compared only when both
     /// snapshots expose one, because Chromium and many web editors don't report it reliably.
     private static func verify(_ destination: Destination?) throws {
@@ -175,9 +207,9 @@ import Carbon
         }
         return false
     }
-    /// Shortcut keys may still be held after Space is released; a paste sent then would arrive as ⌃⌥⌘V.
+    /// Wait for shortcut modifiers to clear before posting the paste.
     static func waitForModifierRelease() async {
-        let held: CGEventFlags = [.maskControl, .maskAlternate, .maskCommand, .maskShift]
+        let held: CGEventFlags = [.maskControl, .maskAlternate, .maskCommand, .maskShift, .maskSecondaryFn]
         for _ in 0..<40 {
             if CGEventSource.flagsState(.combinedSessionState).intersection(held).isEmpty { return }
             try? await Task.sleep(for: .milliseconds(25))

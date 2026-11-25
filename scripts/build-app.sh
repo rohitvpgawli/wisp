@@ -42,7 +42,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>NSHumanReadableCopyright</key><string>© $(date +%Y) Wisp</string>
 <key>NSMicrophoneUsageDescription</key><string>Wisp uses your microphone only when you start dictation. Speech is transcribed on this Mac.</string>
 <key>NSAudioCaptureUsageDescription</key><string>Wisp’s notetaker transcribes the other side of your meeting on this Mac. The recording stays on this Mac unless you attach it to your note.</string>
-<key>NSAppleEventsUsageDescription</key><string>Wisp saves your meeting notes to Apple Notes.</string>
+<key>NSAppleEventsUsageDescription</key><string>Wisp saves your meeting notes to Apple Notes, and pauses Music or Spotify while you speak.</string>
 <key>NSCalendarsFullAccessUsageDescription</key><string>Wisp names your meeting notes after the calendar event happening now, and uses who was invited to spell names. Your calendar stays on this Mac.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Wisp turns your speech into text using Apple’s on-device speech model.</string>
 </dict></plist>

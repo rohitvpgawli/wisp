@@ -30,8 +30,22 @@ import WispCore
         var title: String
         var document: String
         var audio: [String]
+        /// Where the meeting happened ("Google Meet", "Zoom", "Desktop", "Imported recording"); nil in drafts from before.
+        var source: String?
     }
     @Published private(set) var state: State = .idle
+    /// Where the last save went, for the widget's "Saved" view.
+    @Published private(set) var savedTo: NotesDestination = .wisp
+    /// Where Save sends notes (Settings → Notetaker). Wisp's Notes tab by default, so Apple Notes doesn't fill up.
+    @Published var destination = NotesDestination(rawValue: UserDefaults.standard.string(forKey: "notesDestination") ?? "") ?? .wisp {
+        didSet { UserDefaults.standard.set(destination.rawValue, forKey: "notesDestination") }
+    }
+    /// Set by the app delegate: opens the main window's Notes tab on this note.
+    var onOpenNote: ((String) -> Void)?
+    /// The call this meeting is on ("Google Meet", "Zoom"), from the call offer or seen while recording.
+    private var callSource: String?
+    /// The call whose offer was accepted, handed to the meeting it starts.
+    private var offeredCall: String?
     @Published var draft: Draft? { didSet { if draft != nil, draft != oldValue { scheduleDraftSave() } } }
     /// The widget: false shows only its icon.
     @Published var expanded = false
@@ -92,13 +106,17 @@ import WispCore
         if let folder = UserDefaults.standard.string(forKey: "WispSnapshotCallOffer") { CallOffer.snapshot(to: folder); exit(0) }
         #endif
         calls.onStart = { [weak self] app, id in
-            guard let self, !self.isBusy, !self.hasDraft else { return }
+            guard let self else { return }
+            // A call joined after notes started still names the note's source.
+            if self.isRecording, self.callSource == nil { self.callSource = app }
+            guard !self.isBusy, !self.hasDraft else { return }
             self.offer.show(app: app, bundleID: id) { [weak self] in
                 guard let self, !self.isBusy, !self.hasDraft else { return }
+                self.offeredCall = app
                 self.onStartFromCall?()
             }
         }
-        calls.onEnd = { [weak self] app in if self?.offer.app == app { self?.offer.hide() } }
+        calls.onEnd = { [weak self] id in if self?.offer.appID == id { self?.offer.hide() } }
         calls.start()
     }
 
@@ -138,6 +156,14 @@ import WispCore
         let token = UUID(); self.token = token
         lines = []; live = [:]; writing = ""; problem = nil; missingOthers = false; draft = nil; levels.reset(); importedFile = nil; meetingEvent = nil
         catchUpPoints = nil; catchingUp = false
+        callSource = offeredCall; offeredCall = nil
+        if callSource == nil {
+            // Notes started by hand: look for a call app (or a meeting page in a browser) already using the microphone.
+            Task {
+                let call = await Task.detached(priority: .utility) { CallWatch.currentCall() }.value
+                if self.token == token, self.callSource == nil { self.callSource = call }
+            }
+        }
         state = .starting("Starting notetaker…")
         do {
             guard await AVCaptureDevice.requestAccess(for: .audio) else {
@@ -217,6 +243,8 @@ import WispCore
         guard self.token == token, let session else { return }
         await reread(session, token: token)
         guard self.token == token else { return }
+        await tellVoices(in: session.appendingPathComponent("Others.m4a"), side: .them, token: token)
+        guard self.token == token else { return }
         let missing = missingOthers ? "Only your microphone was recorded. Allow Wisp under System Audio Recording to include the other side." : nil
         await writeDraft(token: token, session: session, startedAt: startedAt, duration: Date().timeIntervalSince(startedAt), source: nil, notice: missing) {
             await Recording.mix(in: session)
@@ -250,6 +278,19 @@ import WispCore
         }
         lines = result
         if !sides.isEmpty { DiagnosticsRecorder.keepMeeting(sides, startedAt: startedAt) }
+    }
+
+    /// With *Tell voices apart* on, finds who spoke when in one side's recording and labels that side's lines "Speaker 1",
+    /// "Speaker 2" (`Voices.label`); one voice keeps its name. True when two or more voices were told apart.
+    @discardableResult
+    private func tellVoices(in file: URL, side: MeetingNotes.Speaker, token: UUID) async -> Bool {
+        guard VoiceModel.shared.isOn, FileManager.default.fileExists(atPath: file.path), lines.contains(where: { $0.speaker == side }) else { return false }
+        if case .writing = state { writing = "Telling voices apart…" }
+        guard let turns = await VoiceModel.shared.turns(in: file), self.token == token else { return false }
+        lines = Voices.label(lines, side: side, turns: turns)
+        let count = Set(lines.filter { $0.speaker == side }.compactMap(\.voice)).count
+        Log.speech.notice("Meeting side \(side.rawValue, privacy: .public): \(count, privacy: .public) voices labeled")
+        return count >= 2
     }
 
     /// Makes notes from a recording made elsewhere (a voice memo, a Zoom or Meet file): the same review and Save to Notes
@@ -339,11 +380,13 @@ import WispCore
                     }
                 } catch { attachment.cancel(); throw error }
             }
+            // One track, several people: the voice model can still tell them apart by how they sound.
+            let voices = await tellVoices(in: pcm, side: .me, token: token)
             let audio = await attachment.value
             try? FileManager.default.removeItem(at: pcm)
             guard self.token == token else { return }
             importTask = nil
-            await writeDraft(token: token, session: folder, startedAt: source.recordedAt, duration: source.duration, source: name, notice: MeetingImport.notice(fileName: name)) { audio }
+            await writeDraft(token: token, session: folder, startedAt: source.recordedAt, duration: source.duration, source: name, notice: MeetingImport.notice(fileName: name, voices: voices)) { audio }
         } catch {
             if let decoded { try? FileManager.default.removeItem(at: decoded) }
             guard self.token == token else { return }
@@ -365,7 +408,7 @@ import WispCore
             removeSession(); expanded = source != nil
             show(.failed(source.map { "No speech was found in “\($0)”, so there are no notes." } ?? "Nothing was heard, so there are no notes."), for: 5); return
         }
-        let notes = await NotesWriter.write(transcript, locale: locale, speakers: source == nil, context: meetingEvent.map(MeetingEvent.context), guidance: template.guidance) { [weak self] text in
+        let notes = await NotesWriter.write(transcript, locale: locale, speakers: source == nil, voices: lines.contains { $0.voice != nil }, context: meetingEvent.map(MeetingEvent.context), guidance: template.guidance) { [weak self] text in
             guard let self, self.token == token else { return }
             self.writing = text
         }
@@ -376,18 +419,35 @@ import WispCore
         guard self.token == token else { return }
         draft = Draft(folder: session.lastPathComponent, startedAt: startedAt, duration: duration,
                       title: MeetingNotes.title(topic: meetingEvent?.title ?? notes?.title ?? source.map(MeetingImport.topic) ?? "", date: startedAt),
-                      document: MeetingNotes.document(notes: notes ?? .init(), transcript: transcript, notice: notices.isEmpty ? nil : notices.joined(separator: " ")), audio: audio)
+                      document: MeetingNotes.document(notes: notes ?? .init(), transcript: transcript, notice: notices.isEmpty ? nil : notices.joined(separator: " ")), audio: audio,
+                      source: NoteLibrary.source(call: callSource, imported: source != nil))
         saveDraftNow()
         state = .review
         Log.speech.notice("Meeting draft ready (\(transcript.count, privacy: .public) paragraphs, \(audio.count, privacy: .public) recordings)")
     }
 
-    /// Sends the draft, as edited, to Apple Notes with the recordings attached. Local files are removed once Notes has everything.
+    /// Saves the draft, as edited, where Settings says: Wisp's Notes tab (the meeting's folder, recording included, moves
+    /// into the library) or Apple Notes (recordings attached; the local files are removed once Notes has everything).
     func save() async {
         guard let draft, state == .review else { return }
         let folder = Self.meetingsFolder.appendingPathComponent(draft.folder)
         state = .saving; problem = nil
-        let subtitle = "\(draft.startedAt.formatted(date: .abbreviated, time: .shortened)) · \(Self.durationLabel(draft.duration)) · Wisp"
+        draftSave?.cancel()
+        if destination == .wisp {
+            do {
+                let note = try NotesLibrary.shared.add(draft, from: folder)
+                self.draft = nil
+                savedTo = .wisp
+                Log.speech.notice("Meeting notes saved in Wisp, \(note.audio.count, privacy: .public) recordings kept")
+                show(.saved(noteID: note.id), for: 8)
+            } catch {
+                Log.speech.error("Saving notes in Wisp failed: \(error.localizedDescription, privacy: .public)")
+                problem = FriendlyError.message(error.localizedDescription)
+                state = .review
+            }
+            return
+        }
+        let subtitle = NotesLibrary.metadata(draft.startedAt, draft.duration, draft.source ?? NoteLibrary.desktop) + " · Wisp"
         do {
             let result = try await AppleNotes.save(html: MeetingNotes.html(title: draft.title, subtitle: subtitle, document: draft.document),
                                                    folder: notesFolder, attachments: draft.audio.map { folder.appendingPathComponent($0) })
@@ -395,6 +455,7 @@ import WispCore
             // Everything is in Notes: remove the local copy. Otherwise keep the audio so it isn't lost, but stop offering the draft.
             try? FileManager.default.removeItem(at: complete ? folder : folder.appendingPathComponent("draft.json"))
             self.draft = nil
+            savedTo = .appleNotes
             Log.speech.notice("Meeting notes saved to Notes, \(result.attached, privacy: .public) of \(draft.audio.count, privacy: .public) recordings attached")
             show(.saved(noteID: result.id), for: complete ? 8 : 15)
             if !complete { problem = "Saved, but the recording couldn’t be attached. It’s in Wisp’s Meetings folder." }
@@ -454,7 +515,7 @@ import WispCore
     }
 
     func openSaved() {
-        if case .saved(let id) = state { AppleNotes.show(id) }
+        if case .saved(let id) = state { if savedTo == .wisp { onOpenNote?(id) } else { AppleNotes.show(id) } }
         dismiss()
     }
 
@@ -629,14 +690,21 @@ import WispCore
 
 /// Summarizes a transcript with Apple's on-device model. Long meetings are condensed piece by piece first, to fit its context.
 @MainActor enum NotesWriter {
-    /// `speakers`: the transcript marks "You" and "Others". An imported recording is one unlabeled voice.
-    static func instructions(speakers: Bool) -> String {
-        (speakers ? "You write meeting notes from a transcript. \"You\" is the person taking the notes. \"Others\" is everyone else on the call."
-                  : "You write meeting notes from the transcript of a recording. Speakers aren’t marked in it.") + "\n" + format(speakers: speakers)
+    /// `speakers`: the transcript marks "You" and "Others". An imported recording is one voice unless `voices`.
+    /// `voices`: the voice model told people apart as "Speaker 1", "Speaker 2" (the other side of a call, or an import).
+    static func instructions(speakers: Bool, voices: Bool = false) -> String {
+        let who: String
+        switch (speakers, voices) {
+        case (true, false): who = "You write meeting notes from a transcript. \"You\" is the person taking the notes. \"Others\" is everyone else on the call."
+        case (true, true): who = "You write meeting notes from a transcript. \"You\" is the person taking the notes. The other people on the call are \"Speaker 1\", \"Speaker 2\" and so on; the same number is the same person. Use their real names only when the transcript says them."
+        case (false, true): who = "You write meeting notes from the transcript of a recording. Different people are marked \"Speaker 1\", \"Speaker 2\" and so on; the same number is the same person. Use their real names only when the transcript says them."
+        case (false, false): who = "You write meeting notes from the transcript of a recording. Speakers aren’t marked in it."
+        }
+        return who + "\n" + format(speakers: speakers)
     }
     private static func format(speakers: Bool) -> String { """
     Reply in exactly this format, in the language of the transcript:
-    Title: a short title of at most 8 words
+    Title: a short title of at most 8 words naming what the meeting was mainly about, without the date or the word "meeting"
     Summary:
     - 3 to 6 short points covering what was discussed
     Decisions:
@@ -655,7 +723,7 @@ import WispCore
 
     /// `progress` receives the notes as they're written (or a status line while a long meeting is condensed).
     /// `context` is the calendar event's line (`MeetingEvent.context`), when there is one. `guidance` is the notes style's extra lines (`NoteTemplate.guidance`).
-    static func write(_ transcript: [String], locale: Locale, speakers: Bool = true, context: String? = nil, guidance: String? = nil, progress: @escaping (String) -> Void = { _ in }) async -> MeetingNotes.Notes? {
+    static func write(_ transcript: [String], locale: Locale, speakers: Bool = true, voices: Bool = false, context: String? = nil, guidance: String? = nil, progress: @escaping (String) -> Void = { _ in }) async -> MeetingNotes.Notes? {
         let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
         guard model.availability == .available, model.supportsLocale(locale) else { return nil }
         do {
@@ -671,7 +739,7 @@ import WispCore
                 }
                 material = points; rounds += 1
             }
-            let session = LanguageModelSession(model: model, instructions: instructions(speakers: speakers) + (guidance.map { "\n" + $0 } ?? ""))
+            let session = LanguageModelSession(model: model, instructions: instructions(speakers: speakers, voices: voices) + (guidance.map { "\n" + $0 } ?? ""))
             var reply = ""
             let about = context.map { "\($0) Use it for the topic and to spell names; not everyone invited spoke.\n" } ?? ""
             for try await snapshot in session.streamResponse(to: about + "Transcript:\n\(material.joined(separator: "\n"))", options: options) {

@@ -32,4 +32,8 @@ final class CorrectionsTests: XCTestCase {
     func testIgnoresUnrelatedWord() {
         XCTAssertNil(learn("Deploy the cluster friday.", "Deploy the banana friday."))
     }
+    let techWords: (String) -> Bool = { ["the","we","run","on","pods","list","all","push","to","today","it","check","in","with"].contains($0.lowercased()) }
+    func testLearnsTwoHeardWordsRetypedAsOne() { XCTAssertEqual(Corrections.learned(inserted: "We run cube CTL on all pods.", field: "We run kubectl on all pods.", isWord: techWords)?.spoken, "cube CTL") }
+    func testLearnedMergeKeepsWrittenWord() { XCTAssertEqual(Corrections.learned(inserted: "Push it to get hub today.", field: "Push it to GitHub today.", isWord: techWords)?.written, "GitHub") }
+    func testDeletedWordIsNotAMerge() { XCTAssertNil(Corrections.learned(inserted: "Check in with the team today.", field: "Check in with team today.", isWord: { _ in false })) }
 }

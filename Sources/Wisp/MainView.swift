@@ -25,9 +25,11 @@ struct MainView: View {
     static let showsLanguages = true
     @AppStorage(DiagnosticsRecorder.defaultsKey) private var saveDiagnostics = false
     @AppStorage(Support.crashReportsKey) private var keepCrashReports = false
+    @AppStorage(MediaPause.enabledKey) private var pauseMusic = true
+    @AppStorage(FnKeySetting.keepKey) private var keepFn = true
     @ViewState private var launchAtLogin = SMAppService.mainApp.status == .enabled
     private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
-    private let tabs = [("Home", "square.grid.2x2"), ("Analytics", "chart.bar.xaxis"), ("History", "clock.arrow.circlepath"), ("Dictionary", "character.book.closed"), ("Snippets", "text.quote"), ("Settings", "slider.horizontal.3")]
+    private let tabs = [("Home", "square.grid.2x2"), ("Notes", "note.text"), ("Analytics", "chart.bar.xaxis"), ("History", "clock.arrow.circlepath"), ("Dictionary", "character.book.closed"), ("Snippets", "text.quote"), ("Settings", "slider.horizontal.3")]
     var body: some View {
         HStack(spacing: 0) {
             sidebar
@@ -42,6 +44,7 @@ struct MainView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 26) {
                         switch selection {
+                        case "Notes": NotesPage(library: NotesLibrary.shared, notetaker: model.notetaker) { model.toggleNotes() }
                         case "Analytics": AnalyticsView(model: model)
                         case "History": history
                         case "Dictionary": LibraryView(model: model, snippets: false)
@@ -131,7 +134,7 @@ struct MainView: View {
                 LinearGradient(colors: [Color(red: 0.85, green: 0.79, blue: 0.85), Color(red: 0.94, green: 0.84, blue: 0.79), Color(red: 0.82, green: 0.83, blue: 0.93)], startPoint: .topLeading, endPoint: .bottomTrailing)
                 // The same header used by the real panel, with no microphone access.
                 VStack(spacing: 0) {
-                    NotchHeader(phase: demo, level: demo == .listening ? 0.72 : 0, startedAt: Date(), preview: true, cameraWidth: 150, height: 36, shortcut: model.shortcut.display)
+                    NotchHeader(phase: demo, level: demo == .listening ? 0.72 : 0, startedAt: Date(), preview: true, cameraWidth: 150, height: 36, shortcut: Hotkeys.pushToTalkKey)
                         .frame(width: 352).background(.black, in: NotchSilhouette()).allowsHitTesting(false)
                     Spacer()
                     VStack(spacing: 7) {
@@ -215,27 +218,47 @@ struct MainView: View {
                 AccurateModelRow()
                 Divider()
                 HStack {
-                    settingDescription("Shortcut", "Press to dictate, or hold to talk.")
+                    settingDescription("Pause music while you speak", "Pauses Music and Spotify while Wisp listens, in dictation and meeting notes, then plays them again. macOS asks once per app.")
                     Spacer()
-                    ShortcutRecorder(model: model)
+                    Toggle("Pause music while you speak", isOn: Binding(get: { pauseMusic }, set: { on in
+                        pauseMusic = on
+                        if on { Task { await MediaPause.askPermission() } }
+                    })).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                }.padding(16)
+                Divider()
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        settingDescription("Push to talk", "Hold Fn while speaking. Release it to insert.")
+                        Spacer()
+                        Keycap(label: Hotkeys.pushToTalkKey)
+                    }
+                    FnKeyHint()
+                }.padding(16)
+                Divider()
+                settingToggle("Keep Fn for Wisp", "Stops macOS from also opening the emoji picker or switching input source when you release Fn. Fn + letter shortcuts in other apps still work.", value: $keepFn)
+                Divider()
+                HStack {
+                    settingDescription("Continuous dictation", "Press once to start. Pause to insert each sentence, or press again to finish.")
+                    Spacer()
+                    HStack(spacing: 4) { ForEach(Hotkeys.continuousKeys, id: \.self) { Keycap(label: $0) } }
                 }.padding(16)
                 Divider()
                 HStack {
-                    settingDescription("Notetaker shortcut", "Press to start or stop the notetaker.")
+                    settingDescription("Notetaker", "Press to start or stop the notetaker.")
                     Spacer()
-                    ShortcutRecorder(model: model, action: .notes)
+                    HStack(spacing: 4) { ForEach(Hotkeys.notesKeys, id: \.self) { Keycap(label: $0) } }
                 }.padding(16)
                 Divider()
                 HStack {
                     settingDescription("Paste last dictation", "Pastes your last dictation again where the cursor is.")
                     Spacer()
-                    ShortcutRecorder(model: model, action: .pasteLast)
+                    HStack(spacing: 4) { ForEach(Hotkeys.pasteLastKeys, id: \.self) { Keycap(label: $0) } }
                 }.padding(16)
                 Divider()
                 HStack {
-                    settingDescription("Command mode", "Select text, press, and say how to change it: “make this friendlier”, “turn this into a list”. You review the result before it replaces the selection.")
+                    settingDescription("Command mode", "Select text, press Fn + R, and say how to change it: “make this friendlier”, “turn this into a list”. You review the result before it replaces the selection.")
                     Spacer()
-                    ShortcutRecorder(model: model, action: .command)
+                    HStack(spacing: 4) { ForEach(Hotkeys.commandKeys, id: \.self) { Keycap(label: $0) } }
                 }.padding(16)
                 Divider()
                 HStack {
@@ -346,13 +369,13 @@ struct HomeActions: View {
     @ObservedObject var notetaker: Notetaker
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
-            card(title: "Dictate", detail: "Type with your voice in any app. Pause, and each sentence lands at your cursor.", symbol: "mic.fill",
+            card(title: "Dictate", detail: "Hold Fn to talk and release to type. Use Fn + O to keep dictating between pauses.", symbol: "mic.fill",
                  colors: [Color(red: 0.55, green: 0.46, blue: 0.87), Color(red: 0.71, green: 0.56, blue: 0.93)]) {
-                HStack(spacing: 4) { ForEach(model.shortcut.symbols, id: \.self) { Keycap(label: $0).colorScheme(.light) } }
+                Keycap(label: Hotkeys.pushToTalkKey).colorScheme(.light)
                 Spacer()
-                Text(model.active ? "Listening…" : "Press or hold").font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.85))
+                Text(model.active ? "Listening…" : "Hold to talk").font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.85))
             }
-            card(title: "Wisp Notes", detail: "Talk freely in a meeting, or bring a recording. Review the summary, decisions and action items, then save to Apple Notes.", symbol: "note.text",
+            card(title: "Wisp Notes", detail: "Talk freely in a meeting, or bring a recording. Review the summary, decisions and action items, then keep them in Notes.", symbol: "note.text",
                  colors: [Color(red: 0.16, green: 0.15, blue: 0.24), Color(red: 0.32, green: 0.27, blue: 0.47)]) {
                 Spacer()
                 if notetaker.state == .idle || isFailed {
@@ -548,6 +571,8 @@ struct NotetakerSettings: View {
             Toggle("Attach the recording", isOn: $notetaker.keepRecording).labelsHidden().toggleStyle(.switch).controlSize(.small)
         }.padding(16)
         Divider()
+        VoiceModelRow()
+        Divider()
         HStack {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Notes style").font(.system(size: 12, weight: .medium))
@@ -560,7 +585,7 @@ struct NotetakerSettings: View {
         HStack {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Offer notes when a call starts").font(.system(size: 12, weight: .medium))
-                Text("When Zoom, Teams, FaceTime, Slack or a browser starts using the microphone, Wisp asks whether to take notes.").font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text("When Zoom, Teams, FaceTime or Slack starts using the microphone, or a Google Meet, Teams or Zoom page in your browser does, Wisp asks whether to take notes.").font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 18)
             Toggle("Offer notes when a call starts", isOn: $offerOnCalls).labelsHidden().toggleStyle(.switch).controlSize(.small)
@@ -585,66 +610,26 @@ struct NotetakerSettings: View {
         Divider()
         HStack {
             VStack(alignment: .leading, spacing: 4) {
+                Text("Save notes to").font(.system(size: 12, weight: .medium))
+                Text(notetaker.destination == .wisp
+                     ? "When a meeting ends, review the notes in the widget, then save. They’re kept in Wisp’s Notes tab with the recording, so Apple Notes doesn’t fill up."
+                     : "When a meeting ends, review the notes in the widget, then save. Each note goes to Apple Notes with the recording attached.")
+                    .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 18)
+            Picker("Save notes to", selection: $notetaker.destination) { ForEach(NotesDestination.allCases, id: \.self) { Text($0.name).tag($0) } }
+                .labelsHidden().pickerStyle(.segmented).fixedSize().controlSize(.small)
+        }.padding(16)
+        Divider()
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
                 Text("Apple Notes folder").font(.system(size: 12, weight: .medium))
-                Text("When a meeting ends, review and correct the notes in the widget, then save. Each note has a summary, decisions, action items and the transcript.").font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(notetaker.destination == .wisp ? "Where “Send to Apple Notes” on a saved note puts its copy." : "The folder in Apple Notes that saved notes go to.")
+                    .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 18)
             TextField("Wisp", text: $notetaker.folder).textFieldStyle(.roundedBorder).frame(width: 150)
         }.padding(16)
-    }
-}
-
-/// Click, then press the new combination. Esc cancels.
-struct ShortcutRecorder: View {
-    @ObservedObject var model: Model
-    var action: HotkeyAction = .dictate
-    @ViewState private var recording = false
-    @ViewState private var problem = ""
-    @ViewState private var monitor: Any?
-    private var current: Shortcut { model.shortcut(for: action) }
-    private var fallback: Shortcut { Model.defaultShortcut(for: action) }
-    var body: some View {
-        VStack(alignment: .trailing, spacing: 6) {
-            HStack(spacing: 8) {
-                Button(action: { recording ? stop() : start() }) {
-                    HStack(spacing: 3) {
-                        if recording { Text("Type shortcut…").font(.system(size: 11)).foregroundStyle(WispStyle.accent).padding(.horizontal, 6) }
-                        else { ForEach(current.symbols, id: \.self) { Keycap(label: $0) } }
-                    }.frame(minWidth: 110, minHeight: 28)
-                        .background(recording ? WispStyle.accent.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(recording ? WispStyle.accent : WispStyle.line, lineWidth: 1))
-                        .contentShape(Rectangle())
-                }.buttonStyle(.plain).help(recording ? "Press Esc to cancel" : "Click to record a new shortcut")
-                    .accessibilityLabel(recording ? "Recording shortcut. Press Esc to cancel." : "Shortcut \(current.display). Click to change.")
-                if current != fallback && !recording {
-                    Button { problem = model.setShortcut(fallback, for: action) ?? "" } label: { Image(systemName: "arrow.counterclockwise") }
-                        .buttonStyle(.plain).foregroundStyle(.secondary).help("Reset to \(fallback.display)")
-                }
-            }
-            if !problem.isEmpty { Text(problem).font(.system(size: 10)).foregroundStyle(.orange).multilineTextAlignment(.trailing).frame(maxWidth: 240, alignment: .trailing) }
-        }
-        .onDisappear { if recording { stop() } }
-    }
-    func start() {
-        problem = ""; recording = true
-        // Release the current shortcut so pressing it again can be recorded.
-        model.suspendShortcut?(action)
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            if event.keyCode == 53 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .function, .numericPad]).isEmpty {
-                stop(); return nil
-            }
-            problem = model.setShortcut(Shortcut(event: event), for: action) ?? ""
-            finishRecording()
-            return nil
-        }
-    }
-    func stop() {
-        _ = model.registerShortcut?(current, action)
-        finishRecording()
-    }
-    private func finishRecording() {
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil; recording = false
     }
 }
 

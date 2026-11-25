@@ -138,8 +138,8 @@ struct CapsuleView: View {
 
     private var tooltip: String? {
         switch hover.target {
-        case .dictate: return "Dictate  \(model.shortcut.display)"
-        case .notes: return notetaker.hasDraft ? "Open unsaved notes" : "Start notetaker  \(model.notesShortcut.display)"
+        case .dictate: return "Dictate · Hold \(Hotkeys.pushToTalkKey)"
+        case .notes: return notetaker.hasDraft ? "Open unsaved notes" : "Start notetaker · \(Hotkeys.notesLabel)"
         // The newest words of what was just said, so you can see it's listening.
         case .stop where model.active && !notetaker.isBusy: return model.phase == .finishing ? "Finishing…" : "Finish dictation"
         case .stop: return notetaker.lastLine.isEmpty ? "Stop and write notes" : notetaker.lastLine.count > 56 ? "…" + notetaker.lastLine.suffix(55) : notetaker.lastLine

@@ -35,8 +35,9 @@ final class MeetingNotesTests: XCTestCase {
     }
     func testTitle() {
         let utc = TimeZone(identifier: "UTC")!
-        XCTAssertEqual(MeetingNotes.title(topic: " Launch sync.", date: Date(timeIntervalSince1970: 1_791_906_060), timeZone: utc), "Wisp-2026-10-13 15:41- Launch sync")
-        XCTAssertEqual(MeetingNotes.title(topic: "", date: Date(timeIntervalSince1970: 0), timeZone: utc), "Wisp-1970-01-01 00:00- Meeting")
+        XCTAssertEqual(MeetingNotes.title(topic: " Launch sync.", date: Date(timeIntervalSince1970: 1_791_906_060), timeZone: utc), "Launch sync")
+        XCTAssertEqual(MeetingNotes.title(topic: "", date: Date(timeIntervalSince1970: 1_791_906_060), timeZone: utc), "Meeting on Oct 13")
+        XCTAssertEqual(MeetingNotes.title(topic: "Wisp-2026-10-20 17:51- Pricing review", date: Date(), timeZone: utc), "Pricing review")
     }
     func testDocumentAndHTML() {
         let document = MeetingNotes.document(notes: .init(summary: ["Launch moves"], actions: ["You: tell marketing"]), transcript: ["You: hi", "Others: hello"])
