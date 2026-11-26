@@ -36,6 +36,8 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     private var cameraWidth: CGFloat = 150
     private var attached = false
     private var hideGeneration = 0
+    /// Whether the pointer was over the notch on the last mouse move, so the pill wakes once per visit.
+    private var overNotch = false
     #if DEBUG
     private var renderingOffscreen = false
     #endif
@@ -89,10 +91,10 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         hud.acceptsMouseMovedEvents = true
         hud.ignoresMouseEvents = true
         NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
-            MainActor.assumeIsolated { self?.updateMousePassThrough() }
+            MainActor.assumeIsolated { self?.wakeOnHover(); self?.updateMousePassThrough() }
         }
         NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
-            self?.updateMousePassThrough(); return event
+            self?.wakeOnHover(); self?.updateMousePassThrough(); return event
         }
         model.$phase.sink { [weak self] phase in
             self?.dictateItem.title = [.preparing, .listening].contains(phase) ? "Finish Dictation" : "Start Dictation"
@@ -240,6 +242,20 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         updateTuck()
         let inside = visibleRect().contains(NSEvent.mouseLocation)
         if hud.ignoresMouseEvents == inside { hud.ignoresMouseEvents = !inside }
+    }
+    /// The resting pill hides a minute after it shows. Reaching the notch (or the top center of a screen without one)
+    /// brings it back for another minute.
+    private func wakeOnHover() {
+        guard model.phase == .ready, !model.isPreview, !model.notesActive else { overNotch = false; return }
+        let pointer = NSEvent.mouseLocation
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) else { overNotch = false; return }
+        var center = screen.frame.midX, half: CGFloat = 75, band: CGFloat = 4
+        if screen.safeAreaInsets.top > 0, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
+            center = (left.maxX + right.minX) / 2; half = (right.minX - left.maxX) / 2; band = screen.safeAreaInsets.top
+        }
+        let over = abs(pointer.x - center) <= half && pointer.y >= screen.frame.maxY - band
+        if over && !overNotch { model.showIdle() }
+        overNotch = over
     }
     /// Beside a notch the resting pill's wings sit on the menu bar, over the first items on each side. While the pointer is
     /// in the menu bar outside the camera, they tuck behind it and let clicks through; they come back once it leaves the bar.

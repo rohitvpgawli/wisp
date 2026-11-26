@@ -40,8 +40,8 @@ struct SavedState: Codable {
     static let sessionIdleTimeout: TimeInterval = 20
     /// Upper bound for one session, as a safety net for a forgotten open microphone.
     static let sessionLimit: TimeInterval = 15 * 60
-    /// After a session, the notch rests in a quiet "Ready" state this long before tucking away.
-    static let idleLinger: TimeInterval = 120
+    /// After a session, or when the pointer reaches the notch, the resting pill shows this long, then tucks away.
+    static let idleLinger: TimeInterval = 60
     @Published var expanded = false
     @Published var isPreview = false
     @Published var audioLevel: Double = 0
@@ -67,6 +67,9 @@ struct SavedState: Codable {
     @Published var receipt: [Receipt.Mark]?
     /// The resting pill shown between sessions.
     @Published var idleVisible = false
+    /// The resting pill's wings folded behind the camera: they unfold when it appears and fold away before it hides.
+    /// True while hidden at rest; a session or a meeting clears it, so the pill settles straight to its resting width after.
+    @Published var folded = true
     /// The resting pill's wings tucked behind the camera while the pointer is in the menu bar, so they never cover its items.
     @Published var tucked = false
     /// Asks the Wisp window to switch to a tab, e.g. from the menu bar's Settings… item.
@@ -241,7 +244,7 @@ struct SavedState: Codable {
             if active { MediaPause.shared.hold("notes") } else { MediaPause.shared.release("notes") }
             if active {
                 if self.active { cancel() }
-                idleTimer?.cancel(); idleVisible = false
+                idleTimer?.cancel(); idleVisible = false; folded = false
                 showHUD?()
             } else if phase == .ready { showIdle() }
         }.store(in: &subscriptions)
@@ -336,7 +339,7 @@ struct SavedState: Codable {
 
     func begin(mode: DictationMode = .handsFree) {
         guard !active || isPreview, !notesActive else { return }
-        idleTimer?.cancel(); idleVisible = false
+        idleTimer?.cancel(); idleVisible = false; folded = false
         let command = pendingCommand; pendingCommand = nil
         // A new press always starts fresh, dismissing any result still on screen.
         if phase != .ready || isPreview { reset() }
@@ -927,22 +930,39 @@ struct SavedState: Codable {
         phase = .ready; message = idleMessage
         if wasPreview { hideIdle() } else { showIdle() }
     }
-    /// Shows the resting pill for a couple of minutes so the next session is one keypress away.
+    /// Shows the resting pill for a minute so it's clear Wisp is there; hovering the notch brings it back.
     func showIdle() {
         idleVisible = true
         showHUD?()
         idleTimer?.cancel()
+        // Coming back from hidden (or mid-fold), the wings start behind the camera and spring out once the window is up.
+        if folded {
+            Task { try? await Task.sleep(for: .milliseconds(40)); if self.idleVisible { self.folded = false } }
+        }
         idleTimer = Task {
             try? await Task.sleep(for: .seconds(Self.idleLinger))
             guard !Task.isCancelled, phase == .ready else { return }
             hideIdle()
         }
     }
+    /// Folds the wings back behind the camera, then removes the window. Hovering the notch mid-fold brings them back out.
     func hideIdle() {
         idleTimer?.cancel()
-        idleVisible = false
-        if phase == .ready && !notesActive { hideHUD?() }
+        guard idleVisible, phase == .ready, !notesActive else {
+            idleVisible = false
+            if phase == .ready && !notesActive { hideHUD?() }
+            return
+        }
+        folded = true
+        idleTimer = Task {
+            try? await Task.sleep(for: .seconds(Self.foldDuration))
+            guard !Task.isCancelled, phase == .ready else { return }
+            idleVisible = false
+            if !notesActive { hideHUD?() }
+        }
     }
+    /// How long the wings take to fold away before the window goes.
+    static let foldDuration: TimeInterval = 0.5
     func recover(_ error: String) {
         Log.app.error("Recovered from failure: \(error, privacy: .public)")
         token = UUID(); watchdog?.cancel(); endpointer?.cancel(); speech.cancel()

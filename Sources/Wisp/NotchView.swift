@@ -337,6 +337,8 @@ struct HUDView: View {
         guard isCompact(model) else { return full }
         // Tucked, the pill is only the camera housing: nothing drawn on the menu bar, nothing taking its clicks.
         if model.tucked && attached { return camera }
+        // Folded for appearing or hiding: just the camera housing, or a sliver on a screen without one.
+        if model.folded { return gap(camera: camera, attached: attached, compact: true) }
         return compactWidth(model, camera: camera, attached: attached)
     }
     /// The resting pill with its wings out.
@@ -379,6 +381,8 @@ struct HUDView: View {
             }
             // At rest the header keeps its wings-out width, so tucking crops the wings behind the camera instead of squeezing them.
             .frame(width: compact ? Self.compactWidth(model, camera: cameraWidth, attached: attached) : nil)
+            // The wings' mark and shortcut fade in as they unfold, and out as they fold away.
+            .opacity(compact && model.folded ? 0 : 1)
             if model.showsBody {
                 Group {
                     if Self.isLive(model) { live } else { actions }
@@ -396,6 +400,8 @@ struct HUDView: View {
             }
             outline.fill(.black)
         }
+        // Appearing and hiding at rest: a slower, softer unfold and fold. Listed first so it wins over the shape spring below.
+        .animation(reduceMotion ? .easeOut(duration: 0.15) : model.folded ? .smooth(duration: 0.42) : .spring(response: 0.6, dampingFraction: 0.82), value: model.folded)
         // One continuous shape: the pill springs wide when a session starts and settles back when it ends.
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.45, dampingFraction: 0.86), value: shape)
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.42, dampingFraction: 0.84), value: model.showsBody)
