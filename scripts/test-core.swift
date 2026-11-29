@@ -405,5 +405,15 @@ let techWords: (String) -> Bool = { ["the","we","run","on","pods","list","all","
 check("Learns two heard words retyped as one", Corrections.learned(inserted: "We run cube CTL on all pods.", field: "We run kubectl on all pods.", isWord: techWords)?.spoken ?? "-", "cube CTL")
 check("Learned merge keeps the written word", Corrections.learned(inserted: "Push it to get hub today.", field: "Push it to GitHub today.", isWord: techWords)?.written ?? "-", "GitHub")
 check("A deleted word isn't a merge", Corrections.learned(inserted: "Check in with the team today.", field: "Check in with team today.", isWord: { _ in false })?.written ?? "-", "-")
+// Everyday comparisons on the Analytics page
+check("Ideas prefer a few of something", TimeBack.ideas(for: 65 * 60).map { "\($0.count) \($0.label)" }.joined(separator: ", "), "6 10-minute meditations, 3 power naps, 2 sitcom episodes")
+check("No ideas under a coffee", String(TimeBack.ideas(for: 90).isEmpty), "true")
+check("Next goal is the first not yet reached", "\(TimeBack.nextGoal(after: 15 * 60).activity.one) \(Int(TimeBack.nextGoal(after: 15 * 60).secondsToGo))", "power nap 300")
+check("Next goal past the longest asks for one more", String(TimeBack.nextGoal(after: 100 * 3600).count), "2")
+check("Shelf passed and next", "\(TimeBack.shelf(words: 30_000).passed?.title ?? "-") / \(TimeBack.shelf(words: 30_000).next?.title ?? "-")", "The Old Man and the Sea / The Great Gatsby")
+check("Shelf counts times over", String(TimeBack.shelf(words: 600).times), "2")
+check("Year forecast waits a week", String(TimeBack.perYear(secondsSaved: 600, daysTracked: 3) == nil), "true")
+check("Year forecast", String(Int(TimeBack.perYear(secondsSaved: 700, daysTracked: 7) ?? 0)), "36500")
+check("Pace likeness", TimeBack.paceLikeness(155), "Right about an audiobook narrator's pace")
 if failures > 0 { exit(1) }
 print("All core checks passed.")

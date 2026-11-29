@@ -47,7 +47,14 @@ struct AnalyticsView: View {
                     activity.frame(width: 214)
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                Text("Counted on this Mac from your dictations. Time saved compares typing at \(Int(Usage.typingWordsPerMinute)) words a minute with the time you actually spent speaking.")
+                spendIt
+                HStack(alignment: .top, spacing: 10) {
+                    bookshelf
+                    voice
+                    year
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                Text("Counted on this Mac from your dictations. Time saved compares typing at \(Int(Usage.typingWordsPerMinute)) words a minute with the time you actually spent speaking. Everyday comparisons use commonly cited, rounded figures.")
                     .font(.system(size: 10)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -188,6 +195,114 @@ struct AnalyticsView: View {
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(WispStyle.line, lineWidth: 1))
     }
 
+    // MARK: In real life
+
+    /// What the saved time could have paid for, plus the next thing it's working towards.
+    private var spendIt: some View {
+        let ideas = TimeBack.ideas(for: summary.secondsSaved)
+        let goal = TimeBack.nextGoal(after: summary.secondsSaved)
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("What you could do with it").font(.system(size: 11, weight: .medium))
+                Spacer()
+                Text("with the time saved \(range.phrase)").font(.system(size: 10.5)).foregroundStyle(.secondary)
+            }
+            if ideas.isEmpty {
+                Text("Not quite enough for a coffee break yet. Keep talking.")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+            } else {
+                HStack(spacing: 10) {
+                    ForEach(ideas, id: \.activity.many) { idea in
+                        HStack(spacing: 12) {
+                            Image(systemName: idea.activity.symbol)
+                                .font(.system(size: 15, weight: .semibold)).foregroundStyle(WispStyle.accent)
+                                .frame(width: 38, height: 38)
+                                .background(WispStyle.accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(idea.count.formatted()).font(.system(size: 22, weight: .semibold).monospacedDigit())
+                                Text(idea.label).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 4) {
+                    Text("Next up:").foregroundStyle(.secondary)
+                    Text(goal.count > 1 ? "\(goal.count) \(goal.activity.many)" : "a \(goal.activity.one)").fontWeight(.medium)
+                    Spacer()
+                    Text("\(Self.duration(goal.secondsToGo)) to go").foregroundStyle(.secondary).monospacedDigit()
+                }
+                .font(.system(size: 10.5))
+                ProgressBar(value: goal.progress)
+            }
+        }
+        .modifier(Card())
+    }
+
+    /// The words dictated next to well-known books.
+    private var bookshelf: some View {
+        let shelf = TimeBack.shelf(words: summary.words)
+        return VStack(alignment: .leading, spacing: 8) {
+            Label("On the bookshelf", systemImage: "books.vertical.fill").font(.system(size: 11, weight: .medium))
+                .labelStyle(AccentLabel())
+            if let passed = shelf.passed {
+                Text(shelf.times > 1 ? "\(shelf.times)× \(passed.title)" : "Longer than \(passed.title)")
+                    .font(.system(size: 13, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("\(summary.words.formatted()) words and counting").font(.system(size: 13, weight: .semibold))
+            }
+            Spacer(minLength: 0)
+            if let next = shelf.next {
+                Text("\(Int((shelf.progress * 100).rounded(.down)))% of the way to \(next.title)")
+                    .font(.system(size: 10.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                ProgressBar(value: shelf.progress)
+            } else {
+                Text("You've out-written Tolstoy.").font(.system(size: 10.5)).foregroundStyle(.secondary)
+            }
+        }
+        .modifier(Card())
+    }
+
+    /// Speaking pace in familiar terms, and the keys never pressed.
+    private var voice: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Your voice", systemImage: "waveform").font(.system(size: 11, weight: .medium)).labelStyle(AccentLabel())
+            Text(summary.speakingPace.map(TimeBack.paceLikeness) ?? "Your pace shows after a few dictations")
+                .font(.system(size: 13, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Text("\(Self.compact(TimeBack.keystrokes(words: summary.words))) keystrokes your fingers skipped")
+                .font(.system(size: 10.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .modifier(Card())
+    }
+
+    /// The all-time daily rate stretched over a year, in workdays.
+    private var year: some View {
+        let all = Usage.summary(usage, lastDays: nil)
+        let perYear = TimeBack.perYear(secondsSaved: all.secondsSaved, daysTracked: Usage.daysTracked(usage))
+        return VStack(alignment: .leading, spacing: 8) {
+            Label("A year at this pace", systemImage: "calendar").font(.system(size: 11, weight: .medium)).labelStyle(AccentLabel())
+            if let perYear {
+                let workdays = perYear / (8 * 3600)
+                Text("\(Self.duration(perYear)) back").font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 0)
+                Text(workdays >= 1 ? "About \(Int(workdays.rounded())) full workday\(Int(workdays.rounded()) == 1 ? "" : "s") off" : "Enough for \(TimeBack.ideas(for: perYear, limit: 1).first.map { "\($0.count) \($0.label)" } ?? "a breather")")
+                    .font(.system(size: 10.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Give it a week").font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 0)
+                Text("A forecast appears after seven days of dictating.").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .modifier(Card())
+    }
+
     private var emptyState: some View {
         HStack(spacing: 12) {
             Image(systemName: "chart.bar.xaxis").font(.system(size: 18, weight: .light)).foregroundStyle(WispStyle.accent)
@@ -245,6 +360,42 @@ struct StatTile: View {
         .background(WispStyle.surface, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(WispStyle.line, lineWidth: 1))
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// The Analytics card surface.
+private struct Card: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(WispStyle.surface, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(WispStyle.line, lineWidth: 1))
+    }
+}
+
+private struct AccentLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 6) {
+            configuration.icon.foregroundStyle(WispStyle.accent).font(.system(size: 10.5, weight: .semibold))
+            configuration.title
+        }
+    }
+}
+
+/// A thin accent track, filled to `value` (0–1).
+private struct ProgressBar: View {
+    let value: Double
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.07))
+                Capsule().fill(WispStyle.accent).frame(width: max(6, geometry.size.width * CGFloat(min(1, max(0, value)))))
+            }
+        }
+        .frame(height: 6)
+        .accessibilityElement()
+        .accessibilityValue("\(Int((min(1, max(0, value)) * 100).rounded())) percent")
     }
 }
 

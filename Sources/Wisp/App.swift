@@ -446,8 +446,8 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         }
         model.saved.usage = usage
         // Off-screen, at the width the Settings page gives it.
-        let canvas = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 760, height: 440), styleMask: [.borderless], backing: .buffered, defer: false)
-        canvas.contentView = NSHostingView(rootView: AnalyticsView(model: model).padding(32).frame(width: 760, height: 440, alignment: .top).background(Color(nsColor: .windowBackgroundColor)))
+        let canvas = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 760, height: 780), styleMask: [.borderless], backing: .buffered, defer: false)
+        canvas.contentView = NSHostingView(rootView: AnalyticsView(model: model).padding(32).frame(width: 760, height: 780, alignment: .top).background(Color(nsColor: .windowBackgroundColor)))
         canvas.orderFrontRegardless()
         Task { @MainActor in
             for (name, appearance) in [("analytics-light", NSAppearance.Name.aqua), ("analytics-dark", .darkAqua)] {
