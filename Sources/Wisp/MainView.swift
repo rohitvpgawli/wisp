@@ -9,7 +9,19 @@ enum WispStyle {
     static let line = Color.primary.opacity(0.07)
     static let surface = Color(nsColor: .controlBackgroundColor)
     /// The app icon's tile, so the sidebar matches the Dock, Finder and menu bar.
-    static let logo = Brand.logo(size: 32)
+    static let logo = Brand.logo(size: 38)
+    /// The house window colours (Perch, Lumen), with a light counterpart since Wisp follows the system.
+    static let sidebar = Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        ? NSColor(srgbRed: 0.125, green: 0.125, blue: 0.133, alpha: 1) : NSColor(srgbRed: 0.949, green: 0.945, blue: 0.957, alpha: 1) })
+    static let content = Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        ? NSColor(srgbRed: 0.098, green: 0.098, blue: 0.106, alpha: 1) : NSColor(srgbRed: 0.988, green: 0.988, blue: 0.992, alpha: 1) })
+}
+
+/// The live status shown at the top right of every page, like the pill in Perch and Lumen.
+struct PageStatus: Equatable { var color: Color; var text: String }
+private struct PageStatusKey: EnvironmentKey { static let defaultValue: PageStatus? = nil }
+extension EnvironmentValues {
+    var pageStatus: PageStatus? { get { self[PageStatusKey.self] } set { self[PageStatusKey.self] = newValue } }
 }
 
 struct MainView: View {
@@ -29,21 +41,22 @@ struct MainView: View {
     @AppStorage(FnKeySetting.keepKey) private var keepFn = true
     @ViewState private var launchAtLogin = SMAppService.mainApp.status == .enabled
     private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
-    private let tabs = [("Home", "square.grid.2x2"), ("Notes", "note.text"), ("Analytics", "chart.bar.xaxis"), ("History", "clock.arrow.circlepath"), ("Dictionary", "character.book.closed"), ("Snippets", "text.quote"), ("Settings", "slider.horizontal.3")]
+    private let tabs = [("Home", "square.grid.2x2"), ("Notes", "note.text"), ("Analytics", "chart.bar.xaxis"), ("History", "clock.arrow.circlepath"), ("Dictionary", "character.book.closed"), ("Snippets", "text.quote"), ("Settings", "slider.horizontal.3"), ("Support", "lifepreserver")]
+    static let noSubscriptions = "F*ck Subscriptions"
     var body: some View {
         HStack(spacing: 0) {
             sidebar
             Rectangle().fill(WispStyle.line).frame(width: 1)
             VStack(spacing: 0) {
-                HStack {
-                    Text(selection).font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
-                    Spacer()
-                    HStack(spacing: 5) { Circle().fill(Color.green.opacity(0.8)).frame(width: 5, height: 5); Text("On-device dictation").font(.system(size: 11)) }.foregroundStyle(.secondary)
-                }.padding(.horizontal, 32).frame(height: 48)
-                Divider().opacity(0.4)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 26) {
                         switch selection {
+                        case "Support":
+                            pageHeading("Support", "Real people, one email away.")
+                            QMSupportPage(accent: WispStyle.accent, accentInk: .white)
+                        case Self.noSubscriptions:
+                            pageHeading(Self.noSubscriptions, "Pay once. Keep it for good.")
+                            QMNoSubscriptionsPage(accent: WispStyle.accent)
                         case "Notes": NotesPage(library: NotesLibrary.shared, notetaker: model.notetaker) { model.toggleNotes() }
                         case "Analytics": AnalyticsView(model: model)
                         case "History": history
@@ -52,10 +65,18 @@ struct MainView: View {
                         case "Settings": settings
                         default: home
                         }
-                    }.padding(32).frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity)
+                    }
+                    .padding(.horizontal, 32).padding(.top, House.topInset).padding(.bottom, 32)
+                    .frame(maxWidth: House.contentMaxWidth, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
                 }
-            }.background(Color(nsColor: .windowBackgroundColor))
-        }.tint(WispStyle.accent)
+                .id(selection)
+            }.background(WispStyle.content)
+        }
+        // Run under the transparent title bar, like Perch and Lumen: the logo row and page title clear the traffic lights.
+        .ignoresSafeArea()
+        .frame(minWidth: House.minSize.width, minHeight: House.minSize.height)
+        .environment(\.pageStatus, PageStatus(color: .green, text: "On-device dictation"))
+        .tint(WispStyle.accent)
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refreshPermissions() }
             .onReceive(model.$requestedTab.compactMap { $0 }) { tab in selection = tab; model.requestedTab = nil }
             .confirmationDialog("Delete all saved dictations?", isPresented: $confirmClear, titleVisibility: .visible) {
@@ -64,39 +85,38 @@ struct MainView: View {
     }
     var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                Image(nsImage: WispStyle.logo).frame(width: 32, height: 32).accessibilityHidden(true)
-                Text("Wisp").font(.system(size: 21, weight: .semibold, design: .rounded))
-            }.padding(.horizontal, 12).padding(.top, 22).padding(.bottom, 34)
-            Text("WORKSPACE").font(.system(size: 9, weight: .semibold)).tracking(1.5).foregroundStyle(.tertiary).padding(.horizontal, 14).padding(.bottom, 10)
-            ForEach(tabs, id: \.0) { title, icon in
-                Button { selection = title } label: {
-                    HStack(spacing: 11) {
-                        Image(systemName: icon).font(.system(size: 14)).frame(width: 18)
-                        Text(title).font(.system(size: 13, weight: selection == title ? .medium : .regular)).lineLimit(1).fixedSize()
-                        Spacer()
-                        if title == "History" && !model.saved.history.isEmpty { Text("\(model.saved.history.count)").font(.system(size: 10)).foregroundStyle(.tertiary) }
-                    }.foregroundStyle(selection == title ? WispStyle.accent : Color.secondary)
-                        .padding(.horizontal, 12).frame(height: 38)
-                        .background {
-                            if selection == title {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(WispStyle.accent.opacity(0.13))
-                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(WispStyle.accent.opacity(0.18), lineWidth: 0.5))
+            HStack(spacing: 11) {
+                Image(nsImage: WispStyle.logo).frame(width: 38, height: 38).accessibilityHidden(true)
+                Text("Wisp").font(.system(size: 22, weight: .bold))
+            }.padding(.horizontal, 18).padding(.top, House.topInset)
+            Text("WORKSPACE").font(.system(size: 10.5, weight: .semibold)).tracking(1.4).foregroundStyle(.tertiary)
+                .padding(.leading, 22).padding(.top, 30).padding(.bottom, 8)
+            VStack(spacing: 2) {
+                ForEach(tabs, id: \.0) { title, icon in
+                    let selected = selection == title
+                    Button { selection = title } label: {
+                        HStack(spacing: 11) {
+                            Image(systemName: icon).font(.system(size: 14, weight: selected ? .semibold : .regular)).frame(width: 20)
+                            Text(title).font(.system(size: 13.5, weight: selected ? .semibold : .regular)).lineLimit(1)
+                            Spacer()
+                            if title == "History" && !model.saved.history.isEmpty {
+                                Text("\(model.saved.history.count)").font(.system(size: 11.5, weight: .medium)).monospacedDigit().foregroundStyle(.tertiary)
                             }
                         }
+                        .foregroundStyle(selected ? WispStyle.accent : Color.primary.opacity(0.9))
+                        .padding(.horizontal, 12).frame(height: 36)
+                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(selected ? WispStyle.accent.opacity(0.13) : .clear))
                         .contentShape(Rectangle())
-                }.buttonStyle(.plain).padding(.bottom, 4)
-            }
-            Spacer(minLength: 30)
-            Divider().padding(.horizontal, 10)
-            HStack(spacing: 8) {
-                Image(systemName: "lock.shield").font(.system(size: 13))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Just you and your Mac").font(.system(size: 10, weight: .medium))
-                    Text("Wisp \(version)").font(.system(size: 10)).foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
-            }.foregroundStyle(.secondary).padding(12).padding(.vertical, 10)
-        }.padding(.horizontal, 14).frame(width: 190).background(.ultraThinMaterial)
+            }.padding(.horizontal, 12)
+            Spacer(minLength: 20)
+            QMSidebarFooter(selected: selection == Self.noSubscriptions, accent: WispStyle.accent) { selection = Self.noSubscriptions }
+        }
+        .frame(width: House.sidebarWidth).frame(maxHeight: .infinity, alignment: .top)
+        .background(WispStyle.sidebar)
     }
     var home: some View {
         VStack(alignment: .leading, spacing: 26) {
@@ -336,7 +356,7 @@ struct MainView: View {
     func settingsGroup<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 10) { sectionLabel(title); VStack(spacing: 0, content: content).premiumCard(radius: 14) }
     }
-    func settingDescription(_ title: String, _ detail: String) -> some View { VStack(alignment: .leading, spacing: 4) { Text(title).font(.system(size: 12, weight: .medium)); Text(detail).font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } }
+    func settingDescription(_ title: String, _ detail: String) -> some View { VStack(alignment: .leading, spacing: 4) { Text(title).font(.system(size: 13, weight: .medium)); Text(detail).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } }
     func settingToggle(_ title: String, _ detail: String, value: Binding<Bool>) -> some View { HStack { settingDescription(title, detail); Spacer(minLength: 18); Toggle(title, isOn: value).labelsHidden().toggleStyle(.switch).controlSize(.small) }.padding(16) }
     func refreshPermissions() {
         microphoneAllowed = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized; accessibilityAllowed = Insertion.trusted
@@ -351,15 +371,40 @@ struct MainView: View {
     }
 }
 
-func pageHeading(_ title: String, _ detail: String) -> some View {
-    VStack(alignment: .leading, spacing: 8) { Text(title).font(.system(size: 25, weight: .semibold)).tracking(-0.6); Text(detail).font(.system(size: 12)).foregroundStyle(.secondary) }
+func pageHeading(_ title: String, _ detail: String) -> some View { PageHeading(title: title, detail: detail) }
+
+/// The house page title: 26 pt bold over a one-line description, with the live status pill on the right.
+struct PageHeading: View {
+    let title: String
+    let detail: String
+    @Environment(\.pageStatus) private var status
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(.system(size: 26, weight: .bold))
+                Text(detail).font(.system(size: 13)).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 16)
+            if let status {
+                HStack(spacing: 6) {
+                    Circle().fill(status.color).frame(width: 7, height: 7)
+                    Text(status.text).font(.system(size: 12.5)).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 10).frame(height: 26)
+                .background(Capsule().fill(Color.primary.opacity(0.05)))
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.07)))
+                .fixedSize()
+            }
+        }
+    }
 }
 extension View {
     /// The dashboard's card: continuous corners, a hairline, and a soft shadow.
-    func premiumCard(radius: CGFloat = 16) -> some View {
-        background(WispStyle.surface, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.05), radius: 12, y: 4)
+    /// The house card (Perch, Lumen): continuous corners, a faint fill and a hairline.
+    func premiumCard(radius: CGFloat = 14) -> some View {
+        background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Color.primary.opacity(0.075)))
     }
 }
 
@@ -448,7 +493,8 @@ struct HomeStats: View {
     }
 }
 
-func sectionLabel(_ text: String) -> some View { Text(text).font(.system(size: 9, weight: .semibold)).tracking(1.3).foregroundStyle(.tertiary) }
+/// A card title in the house style: sentence case, 13 pt semibold, secondary.
+func sectionLabel(_ text: String) -> some View { Text(text.prefix(1).uppercased() + text.dropFirst().lowercased()).font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary).padding(.leading, 4) }
 struct SoftButtonStyle: ButtonStyle {
     var prominent = false
     func makeBody(configuration: Configuration) -> some View {

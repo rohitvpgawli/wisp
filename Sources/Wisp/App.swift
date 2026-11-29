@@ -286,7 +286,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         model.languages = ["en-US", "hi-IN"]
         // -WispSnapshotHeight renders taller pages, e.g. all of Settings.
         let height = UserDefaults.standard.double(forKey: "WispSnapshotHeight")
-        let canvas = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: height > 0 ? height : 680), styleMask: [.borderless], backing: .buffered, defer: false)
+        let canvas = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: House.defaultSize.width, height: height > 0 ? height : House.defaultSize.height), styleMask: [.borderless], backing: .buffered, defer: false)
         canvas.contentView = NSHostingView(rootView: MainView(model: model))
         canvas.orderFrontRegardless()
         let day: TimeInterval = 86_400, now = Date()
@@ -300,7 +300,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
                       document: "Summary\n- Two engineers and one designer before March", audio: [], savedAt: now),
         ])
         Task { @MainActor in
-            for tab in ["Home", "Notes", "Note", "Dictionary", "Settings"] {
+            for tab in ["Home", "Notes", "Note", "Dictionary", "Settings", "Support", MainView.noSubscriptions] {
                 if tab == "Note" { NotesLibrary.shared.selected = "1" }
                 model.requestedTab = tab == "Note" ? "Notes" : tab
                 try? await Task.sleep(for: .seconds(1.5))
@@ -540,7 +540,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     }
     /// Renders each welcome-guide step off-screen (light and dark) with this Mac's real permission state, then quits.
     private func snapshotOnboarding(to directory: String) {
-        let canvas = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 680), styleMask: [.borderless], backing: .buffered, defer: false)
+        let canvas = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: House.defaultSize.width, height: House.defaultSize.height), styleMask: [.borderless], backing: .buffered, defer: false)
         canvas.orderFrontRegardless()
         Task { @MainActor in
             for step in OnboardingStep.allCases {
@@ -669,11 +669,11 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     }
     @objc func openWindow() {
         if window == nil {
-            window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 680), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-            window.title = "Wisp"; window.titlebarAppearsTransparent = true
-            window.minSize = NSSize(width: 820, height: 620); window.isReleasedWhenClosed = false
+            window = NSWindow(contentRect: NSRect(origin: .zero, size: House.defaultSize), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+            window.title = "Wisp"; window.titlebarAppearsTransparent = true; window.titleVisibility = .hidden
+            window.minSize = House.minSize; window.isReleasedWhenClosed = false
             window.contentView = NSHostingView(rootView: RootView(model: model)); window.center()
-            window.setFrameAutosaveName("WispPreferences")
+            window.setFrameAutosaveName("WispWindow")
         }
         NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
     }
