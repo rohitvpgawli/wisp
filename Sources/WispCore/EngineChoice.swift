@@ -11,6 +11,18 @@ public enum EngineChoice {
     /// than Apple's (whose bar is 0.4 for up to two words), so the bar is higher too. Tuned on `scripts/eval.py --engine compare`.
     public static let noiseConfidence = 0.7
     public static let noiseWords = 3
+    /// Above this Parakeet's reading wins even where it disagrees with Apple's. Good readings in Diagnostics ran 0.89–0.98.
+    public static let sureConfidence = 0.85
+
+    /// The share of Parakeet's words that Apple's reading also has, ignoring case and punctuation.
+    public static func agreement(accurate: String, apple: String) -> Double {
+        func words(_ text: String) -> [String] {
+            text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "'" && $0 != "’" }).map(String.init)
+        }
+        let theirs = words(accurate), ours = Set(words(apple))
+        guard !theirs.isEmpty else { return 1 }
+        return Double(theirs.filter(ours.contains).count) / Double(theirs.count)
+    }
 
     /// Whether Parakeet should read a sentence in this language (BCP-47, e.g. "en-US").
     public static func supports(locale: String) -> Bool {
@@ -29,6 +41,10 @@ public enum EngineChoice {
         if words <= noiseWords && confidence < noiseConfidence { return (apple, .apple) }
         // Parakeet has dropped a whole clause on a long piece; never trade Apple's words for a much shorter reading.
         if appleWords >= 4 && words * 2 < appleWords { return (apple, .apple) }
+        // A reading that mostly disagrees with Apple's, or runs much longer, is Parakeet making words out of noise
+        // ("Yeah, she's so cool, no?" read as "Yeah the copy ignore at least so cool no other separate", 0.76) unless it's sure.
+        if appleWords > 0 && confidence < sureConfidence
+            && (agreement(accurate: cleaned, apple: apple) < 0.5 || Double(words) > Double(appleWords) * 1.5 + 2) { return (apple, .apple) }
         // Apple's later sentences begin with a space; keep it so joining behaves the same.
         let lead = String(apple.prefix(while: \.isWhitespace))
         return (lead + cleaned, .accurate)

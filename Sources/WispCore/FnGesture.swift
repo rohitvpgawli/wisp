@@ -2,7 +2,7 @@ import Foundation
 
 /// The Fn dictation gestures, as a pure state machine fed by keyboard events:
 /// hold Fn (alone) to talk and release to insert; Fn + O starts or stops continuous dictation; Fn + N starts or stops the notetaker;
-/// Fn + V pastes the last dictation; Fn + R starts command mode (hold R to talk, or tap it).
+/// Fn + R starts command mode (hold R to talk, or tap it).
 /// A short wait after Fn goes down lets a chord (Fn + O, Fn + N, Fn + Delete, Fn + arrows) claim Fn before the microphone opens.
 public struct FnGesture: Equatable {
     public enum Phase: Equatable { case idle, pending, dictating, used }
@@ -14,7 +14,6 @@ public struct FnGesture: Equatable {
         case keyWhileTalking
         case toggleContinuous
         case toggleNotes
-        case pasteLast
         /// Fn + R went down: command mode starts. Its key-up sends `.commandRelease`, so holding R works like push-to-talk.
         case commandPress
         case commandRelease
@@ -45,13 +44,11 @@ public struct FnGesture: Equatable {
     public static let continuousKeyCode: Int64 = 31
     /// kVK_ANSI_N.
     public static let notesKeyCode: Int64 = 45
-    /// kVK_ANSI_V.
-    public static let pasteLastKeyCode: Int64 = 9
     /// kVK_ANSI_R.
     public static let commandKeyCode: Int64 = 15
     /// The letters that complete an Fn chord, and what each does on key-down.
     public static let chords: [Int64: Action] = [continuousKeyCode: .toggleContinuous, notesKeyCode: .toggleNotes,
-                                                 pasteLastKeyCode: .pasteLast, commandKeyCode: .commandPress]
+                                                 commandKeyCode: .commandPress]
     /// Chords that also report their key-up.
     public static let releases: [Int64: Action] = [commandKeyCode: .commandRelease]
     public static let holdDelay: TimeInterval = 0.15

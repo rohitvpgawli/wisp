@@ -7,18 +7,15 @@ import WispCore
     static let pushToTalkKey = "Fn"
     static let continuousKeys = ["Fn", "O"]
     static let notesKeys = ["Fn", "N"]
-    static let pasteLastKeys = ["Fn", "V"]
     static let commandKeys = ["Fn", "R"]
     static let continuousLabel = continuousKeys.joined(separator: " + ")
     static let notesLabel = notesKeys.joined(separator: " + ")
-    static let pasteLastLabel = pasteLastKeys.joined(separator: " + ")
     static let commandLabel = commandKeys.joined(separator: " + ")
     var onPushToTalk: (() -> Void)?
     var onPushToTalkRelease: (() -> Void)?
     var onContinuous: (() -> Void)?
     /// Fn + N starts or stops a meeting.
     var onNotesPress: (() -> Void)?
-    var onPasteLast: (() -> Void)?
     /// Command mode works like dictation: tap Fn + R, or hold R while talking.
     var onCommandPress: (() -> Void)?
     var onCommandRelease: (() -> Void)?
@@ -33,7 +30,6 @@ import WispCore
         case .keyWhileTalking: onKeyWhileTalking?()
         case .toggleContinuous: onContinuous?()
         case .toggleNotes: onNotesPress?()
-        case .pasteLast: onPasteLast?()
         case .commandPress: onCommandPress?()
         case .commandRelease: onCommandRelease?()
         case .none: break

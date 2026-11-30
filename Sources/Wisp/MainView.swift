@@ -17,13 +17,6 @@ enum WispStyle {
         ? NSColor(srgbRed: 0.098, green: 0.098, blue: 0.106, alpha: 1) : NSColor(srgbRed: 0.988, green: 0.988, blue: 0.992, alpha: 1) })
 }
 
-/// The live status shown at the top right of every page, like the pill in Perch and Lumen.
-struct PageStatus: Equatable { var color: Color; var text: String }
-private struct PageStatusKey: EnvironmentKey { static let defaultValue: PageStatus? = nil }
-extension EnvironmentValues {
-    var pageStatus: PageStatus? { get { self[PageStatusKey.self] } set { self[PageStatusKey.self] = newValue } }
-}
-
 struct MainView: View {
     @ObservedObject var model: Model
     @ViewState private var selection = "Home"
@@ -75,7 +68,6 @@ struct MainView: View {
         // Run under the transparent title bar, like Perch and Lumen: the logo row and page title clear the traffic lights.
         .ignoresSafeArea()
         .frame(minWidth: House.minSize.width, minHeight: House.minSize.height)
-        .environment(\.pageStatus, PageStatus(color: .green, text: "On-device dictation"))
         .tint(WispStyle.accent)
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refreshPermissions() }
             .onReceive(model.$requestedTab.compactMap { $0 }) { tab in selection = tab; model.requestedTab = nil }
@@ -113,6 +105,13 @@ struct MainView: View {
                 }
             }.padding(.horizontal, 12)
             Spacer(minLength: 20)
+            // Everything stays on this Mac: a quiet note above the footer, out of the way of page actions.
+            HStack(spacing: 7) {
+                Circle().fill(.green).frame(width: 6, height: 6)
+                Text("On-device dictation").font(.system(size: 11.5)).foregroundStyle(.secondary)
+            }
+            .padding(.leading, 26).padding(.bottom, 10)
+            .help("Speech, cleanup and notes run on this Mac. Nothing is sent anywhere.")
             QMSidebarFooter(selected: selection == Self.noSubscriptions, accent: WispStyle.accent) { selection = Self.noSubscriptions }
         }
         .frame(width: House.sidebarWidth).frame(maxHeight: .infinity, alignment: .top)
@@ -270,12 +269,6 @@ struct MainView: View {
                 }.padding(16)
                 Divider()
                 HStack {
-                    settingDescription("Paste last dictation", "Pastes your last dictation again where the cursor is.")
-                    Spacer()
-                    HStack(spacing: 4) { ForEach(Hotkeys.pasteLastKeys, id: \.self) { Keycap(label: $0) } }
-                }.padding(16)
-                Divider()
-                HStack {
                     settingDescription("Command mode", "Select text, press Fn + R, and say how to change it: “make this friendlier”, “turn this into a list”. You review the result before it replaces the selection.")
                     Spacer()
                     HStack(spacing: 4) { ForEach(Hotkeys.commandKeys, id: \.self) { Keycap(label: $0) } }
@@ -294,6 +287,8 @@ struct MainView: View {
                 settingToggle("Review before inserting", "Take a last look in the notch before text lands.", value: $model.reviewFirst)
                 Divider()
                 settingToggle("Copy only", "Keep text on your clipboard. Paste it yourself.", value: $model.copyOnly)
+                Divider()
+                settingToggle("Keep last dictation on the clipboard", "After Wisp types, your dictation stays on the clipboard, so ⌘V pastes it again anywhere.", value: $model.copyLast)
                 Divider()
                 HStack {
                     settingDescription("Cleanup", model.cleanupLevel.detail)
@@ -373,30 +368,17 @@ struct MainView: View {
 
 func pageHeading(_ title: String, _ detail: String) -> some View { PageHeading(title: title, detail: detail) }
 
-/// The house page title: 26 pt bold over a one-line description, with the live status pill on the right.
+/// The house page title: 26 pt bold over a one-line description.
 struct PageHeading: View {
     let title: String
     let detail: String
-    @Environment(\.pageStatus) private var status
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(title).font(.system(size: 26, weight: .bold))
-                Text(detail).font(.system(size: 13)).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 16)
-            if let status {
-                HStack(spacing: 6) {
-                    Circle().fill(status.color).frame(width: 7, height: 7)
-                    Text(status.text).font(.system(size: 12.5)).foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 10).frame(height: 26)
-                .background(Capsule().fill(Color.primary.opacity(0.05)))
-                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.07)))
-                .fixedSize()
-            }
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.system(size: 26, weight: .bold))
+            Text(detail).font(.system(size: 13)).foregroundStyle(.secondary)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 extension View {
@@ -666,16 +648,19 @@ struct NotetakerSettings: View {
             Picker("Save notes to", selection: $notetaker.destination) { ForEach(NotesDestination.allCases, id: \.self) { Text($0.name).tag($0) } }
                 .labelsHidden().pickerStyle(.segmented).fixedSize().controlSize(.small)
         }.padding(16)
-        Divider()
-        HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Apple Notes folder").font(.system(size: 12, weight: .medium))
-                Text(notetaker.destination == .wisp ? "Where “Send to Apple Notes” on a saved note puts its copy." : "The folder in Apple Notes that saved notes go to.")
-                    .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 18)
-            TextField("Wisp", text: $notetaker.folder).textFieldStyle(.roundedBorder).frame(width: 150)
-        }.padding(16)
+        // Only asked when notes go to Apple Notes. *Send to Apple Notes* on a saved note uses the same folder (default "Wisp").
+        if notetaker.destination == .appleNotes {
+            Divider()
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Apple Notes folder").font(.system(size: 12, weight: .medium))
+                    Text("The folder in Apple Notes that saved notes go to.")
+                        .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 18)
+                TextField("Wisp", text: $notetaker.folder).textFieldStyle(.roundedBorder).frame(width: 150)
+            }.padding(16)
+        }
     }
 }
 

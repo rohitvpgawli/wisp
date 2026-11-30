@@ -88,6 +88,8 @@ struct SavedState: Codable {
     @Published var microphoneUID = UserDefaults.standard.string(forKey: "microphoneUID") ?? "" { didSet { UserDefaults.standard.set(microphoneUID, forKey: "microphoneUID") } }
     @Published var reviewFirst = UserDefaults.standard.bool(forKey: "review") { didSet { UserDefaults.standard.set(reviewFirst, forKey: "review") } }
     @Published var copyOnly = UserDefaults.standard.bool(forKey: "copyOnly") { didSet { UserDefaults.standard.set(copyOnly, forKey: "copyOnly") } }
+    /// Leave the last dictation on the clipboard instead of putting the earlier clipboard back, so ⌘V pastes it again.
+    @Published var copyLast = UserDefaults.standard.object(forKey: "copyLast") as? Bool ?? true { didSet { UserDefaults.standard.set(copyLast, forKey: "copyLast") } }
     @Published var cleanup = UserDefaults.standard.object(forKey: "cleanup") as? Bool ?? true { didSet { UserDefaults.standard.set(cleanup, forKey: "cleanup") } }
     /// Experimental: Apple's on-device AI resolves self-corrections ("Friday, no wait, Thursday"). Off by default;
     /// the small model handles simple corrections but not ones spanning sentences.
@@ -155,9 +157,8 @@ struct SavedState: Codable {
     private var droppedPeriod = false
     /// Identifiers read from the code editor or terminal being dictated into (`ScreenTerms`).
     private var screenTerms: [String] = []
-    /// This session's text, and the last session's, for *Paste Last Dictation* (works with history off).
+    /// This session's text so far, left on the clipboard after each paste when `copyLast` is on.
     private var sessionText = ""
-    private var lastDictation = ""
     /// A word just learned from a correction, shown in the Dictionary tab until dismissed.
     @Published var recentlyLearned: Replacement?
     private var destination: Insertion.Destination?
@@ -345,14 +346,18 @@ struct SavedState: Codable {
         if phase != .ready || isPreview { reset() }
         dictationMode = mode
         held = mode == .pushToTalk || command != nil
-        if cleanup && aiCorrections { smartCleanup.prewarm() }
         self.command = command; isCommand = command != nil
-        if command != nil { rewriter.prewarm() }
+        // No Foundation Models prewarm here: loading it while the speech model starts competes for the Neural Engine,
+        // and the speech service then refuses the session ("RecogRejected", logged as "Unexpected pending ane model
+        // initialization"; seen on every Fn + R on 2026-11-29). Each model warms itself again after it's used.
         destination = command?.destination ?? Insertion.capture()
         targetName = destination?.name ?? Self.noTarget
         Log.insertion.notice("Dictation target at start: \(self.destination?.name ?? "none (Wisp was active)", privacy: .public)")
         phase = .preparing; message = command == nil ? "" : "Say how to change the selected text."; pendingStop = false
         if command == nil { loadScreenTerms(destination) }
+        // The first sentence, like every later one, goes wherever the person is when they start saying it,
+        // so switching tabs after pressing the shortcut doesn't strand it. A rewrite stays with its selection.
+        needsTarget = command == nil
         let session = UUID(); token = session
         showHUD?()
         startTask = Task {
@@ -471,9 +476,12 @@ struct SavedState: Codable {
         let before = Insertion.fieldState()
         do { try Insertion.insert(piece, into: target) }
         catch {
+            // Refused (another tab, field or app by now, or a password field): keep the sentence to copy and keep listening.
+            // The next sentence goes wherever the person is then.
             Log.insertion.error("Insertion refused: \(error.localizedDescription, privacy: .public)")
-            transcript = text; volatileTail = ""
-            throw error
+            let code = (error as NSError).code
+            keepForCopy(text, why: code == Insertion.secureCode ? .secureField : code == Insertion.movedCode ? .moved : .notLanded, spoken: spoken, session: session)
+            return
         }
         // A paste the field provably didn't take is kept to copy. Secure Keyboard Entry was tested and doesn't block it.
         guard await Insertion.landed(before: before) != false else {
@@ -617,7 +625,7 @@ struct SavedState: Codable {
     /// Takes a removed sentence back out of the session's history entry and the Analytics counts.
     private func unrecord(_ piece: String) {
         let trimmedPiece = piece.trimmingCharacters(in: .whitespaces)
-        if sessionText.hasSuffix(trimmedPiece) { sessionText = String(sessionText.dropLast(trimmedPiece.count)).trimmingCharacters(in: .whitespaces); lastDictation = sessionText }
+        if sessionText.hasSuffix(trimmedPiece) { sessionText = String(sessionText.dropLast(trimmedPiece.count)).trimmingCharacters(in: .whitespaces); keepOnClipboard() }
         var usage = saved.usage ?? []
         Usage.add(words: -Usage.wordCount(piece), speakingSeconds: nil, newDictation: false, on: Date(), to: &usage)
         saved.usage = usage
@@ -632,9 +640,14 @@ struct SavedState: Codable {
         }
         persist()
     }
+    /// The whole dictation so far becomes the clipboard (after the paste in flight), so ⌘V pastes it again.
+    private func keepOnClipboard() {
+        guard copyLast, TextProcessor.hasWords(sessionText) else { return }
+        Insertion.leaveOnClipboard(sessionText)
+    }
     private func record(_ text: String, app: String) {
         sessionText += Segmenting.piece(after: sessionText.isEmpty ? nil : sessionText, next: text, sameField: true)
-        lastDictation = sessionText
+        keepOnClipboard()
         guard keepHistory else { return }
         if let id = sessionEntry, let index = saved.history.firstIndex(where: { $0.id == id }) {
             var entry = saved.history[index]
@@ -712,10 +725,12 @@ struct SavedState: Codable {
     }
     /// Why a sentence couldn't be typed. Each keeps the words for Copy and says so in plain language.
     enum NotTyped {
-        case noField, noAccessibility, notLanded
+        case noField, noAccessibility, notLanded, moved, secureField
         /// Shown while listening continues.
         var note: String {
             switch self {
+            case .moved: return "You moved on before Wisp could type that. It kept it for you to copy."
+            case .secureField: return "Wisp doesn’t type into password fields. It kept this for you to copy."
             case .noField: return "No text field in focus. Wisp will keep this for you to copy."
             case .noAccessibility: return "Accessibility is off, so Wisp can’t type. It’ll keep your words to copy."
             case .notLanded: return "That sentence didn’t land. Wisp kept it for you to copy."
@@ -727,6 +742,8 @@ struct SavedState: Codable {
             case .noField: return "No text field was in focus, so there was nowhere to type. Copy your text below."
             case .noAccessibility: return "Turn on Wisp in System Settings → Privacy & Security → Accessibility so it can type. Copy your text below."
             case .notLanded: return "The app didn’t take the text. Copy it below and paste it yourself."
+            case .moved: return "You switched tabs, fields or apps before Wisp could type. Copy your text below."
+            case .secureField: return "Wisp doesn’t type into password fields. Copy your text below."
             }
         }
     }
@@ -805,16 +822,29 @@ struct SavedState: Codable {
     func commandPress() {
         guard !commandKeyDown, !notesActive else { return }
         commandKeyDown = true
-        if active { finish(); return }
-        guard Insertion.trusted else { Insertion.requestPermission(); note("Turn on Accessibility for Wisp so command mode can read your selection."); return }
+        // Fn held a moment before R has already opened push-to-talk. With nothing said yet, that session becomes the command:
+        // ending it and starting another right away is what made the speech service refuse ("busy").
+        let heldEmpty = active && command == nil && dictationMode == .pushToTalk && held && transcript.isEmpty && volatileTail.isEmpty
+        if active && !heldEmpty { finish(); return }
+        // A refusal also ends the push-to-talk session it would have taken over: Fn's release no longer reaches it.
+        func refuse(_ text: String) { if heldEmpty { cancel() }; note(text) }
+        guard Insertion.trusted else { Insertion.requestPermission(); refuse("Turn on Accessibility for Wisp so command mode can read your selection."); return }
         guard let target = Insertion.capture() else {
-            note("Select some text first, then press \(Hotkeys.commandLabel) and say how to change it."); return
+            refuse("Select some text first, then press \(Hotkeys.commandLabel) and say how to change it."); return
         }
         // Chrome pages, Electron apps and others don't report the selection; it's copied after the instruction instead.
         let selection = Rewriter.selectedText(in: target)
-        guard rewriter.isAvailable else { note("Command mode needs Apple Intelligence, which isn’t available on this Mac right now."); return }
-        pendingCommand = (selection, target)
-        begin()
+        guard rewriter.isAvailable else { refuse("Command mode needs Apple Intelligence, which isn’t available on this Mac right now."); return }
+        if heldEmpty {
+            command = (selection, target); isCommand = true
+            dictationMode = .handsFree; held = true
+            destination = target; targetName = target.name; needsTarget = false; screenTerms = []
+            message = "Say how to change the selected text."
+            lastEvidence = Date(); lastWords = Date()
+        } else {
+            pendingCommand = (selection, target)
+            begin()
+        }
         commandHoldStart = Date()
     }
     func commandRelease() {
@@ -845,27 +875,6 @@ struct SavedState: Codable {
         guard let result else { transcript = Segmenting.tidy(instruction); recover("Wisp couldn’t rewrite that. Try saying it another way."); return }
         transcript = result; volatileTail = ""
         phase = .review; message = "“\(Segmenting.tidy(instruction))” · Insert replaces your selection."
-    }
-    /// Pastes the last dictation again where the cursor is, e.g. after it went to the wrong field.
-    func pasteLast() {
-        guard !active, !notesActive else { return }
-        let text = lastDictation.isEmpty ? (saved.history.first?.text ?? "") : lastDictation
-        guard TextProcessor.hasWords(text) else { note("Nothing dictated yet to paste."); return }
-        Task {
-            await Insertion.waitForModifierRelease()
-            guard !active, let target = Insertion.capture(), Insertion.trusted else { showForCopy(text, why: Insertion.trusted ? .noField : .noAccessibility); return }
-            let piece = Joining.lead(before: Insertion.characterBeforeCursor(in: target), next: text) + text
-            let before = Insertion.fieldState()
-            do { try Insertion.insert(piece, into: target) } catch { showForCopy(text, why: .notLanded); return }
-            if await Insertion.landed(before: before) == false { showForCopy(text, why: .notLanded) }
-        }
-    }
-    /// Text that couldn't be pasted, shown in the notch with Copy.
-    private func showForCopy(_ text: String, why: NotTyped) {
-        reset()
-        transcript = text; targetName = "Your last dictation"
-        phase = .review; message = why.summary
-        showHUD?()
     }
     /// A short note in the notch while nothing is being recorded.
     private func note(_ text: String) {

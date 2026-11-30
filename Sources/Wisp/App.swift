@@ -23,7 +23,6 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     private var dictateItem: NSMenuItem!
     private var notesItem: NSMenuItem!
     private var launcherItem: NSMenuItem!
-    private var pasteLastItem: NSMenuItem!
     private var capsule: CapsuleController?
     private var notesWidget: NotesWidgetController?
     // Panel geometry for the current screen. The window is always exactly as tall as what is drawn,
@@ -64,8 +63,6 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         dictateItem.target = self
         notesItem = menu.addItem(withTitle: "Start Notetaker", action: #selector(toggleNotes), keyEquivalent: "")
         notesItem.target = self
-        pasteLastItem = menu.addItem(withTitle: "Paste Last Dictation", action: #selector(pasteLast), keyEquivalent: "")
-        pasteLastItem.target = self
         menu.addItem(withTitle: "Import a Recording…", action: #selector(importRecording), keyEquivalent: "").target = self
         launcherItem = menu.addItem(withTitle: "Hide Bottom Launcher", action: #selector(toggleLauncher), keyEquivalent: "")
         launcherItem.target = self
@@ -111,13 +108,11 @@ typealias ViewState<Value> = SwiftUI.State<Value>
             self?.launcherItem.title = shown ? "Hide Bottom Launcher" : "Show Bottom Launcher"
         }.store(in: &subscriptions)
         notesItem.toolTip = "Shortcut: \(Hotkeys.notesLabel)"
-        pasteLastItem.toolTip = "Shortcut: \(Hotkeys.pasteLastLabel)"
         hotkeys.onPushToTalk = { [weak self] in self?.model.startPushToTalk() }
         hotkeys.onPushToTalkRelease = { [weak self] in self?.model.releasePushToTalk() }
         hotkeys.onContinuous = { [weak self] in self?.model.toggleContinuous() }
         hotkeys.onKeyWhileTalking = { [weak self] in self?.model.keyWhileTalking() }
         hotkeys.onNotesPress = { [weak self] in self?.model.toggleNotes() }
-        hotkeys.onPasteLast = { [weak self] in self?.model.pasteLast() }
         hotkeys.onCommandPress = { [weak self] in self?.model.commandPress() }
         hotkeys.onCommandRelease = { [weak self] in self?.model.commandRelease() }
         // Esc ends a session and rests in the idle pill; pressed again while idle, it tucks the pill away.
@@ -679,7 +674,6 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     }
     @objc func toggle() { model.toggle() }
     @objc func toggleNotes() { model.toggleNotes() }
-    @objc func pasteLast() { model.pasteLast() }
     @objc func toggleLauncher() { model.notetaker.showLauncher.toggle() }
     @objc func importRecording() { model.chooseRecording() }
     @objc func quit() { NSApp.terminate(nil) }

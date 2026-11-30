@@ -94,16 +94,26 @@ import Carbon
         // Restore only if nothing else (including a newer paste) has modified the clipboard in the meantime.
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(1.5))
-            guard pendingRestore?.version == version else { return }
+            guard let pending = pendingRestore, pending.version == version else { return }
             pendingRestore = nil
             guard board.changeCount == version else { return }
             board.clearContents()
-            let items = previous.map { entries in
+            let items = pending.items.map { entries in
                 let item = NSPasteboardItem()
                 for (type, data) in entries { item.setData(data, forType: type) }
                 return item
             }
             board.writeObjects(items)
+        }
+    }
+    /// Leaves `text` on the clipboard once the paste in flight is done (instead of the person's earlier clipboard),
+    /// so ⌘V pastes the last dictation again. Never sooner: a ⌘V the target app hasn't read yet would paste it.
+    static func leaveOnClipboard(_ text: String) {
+        let board = NSPasteboard.general
+        if let pending = pendingRestore, board.changeCount == pending.version {
+            pendingRestore = ([[(.string, Data(text.utf8))]], pending.version)
+        } else {
+            copy(text)
         }
     }
     /// The frontmost app's selected text, read by sending ⌘C, for apps that don't expose the selection through Accessibility.
@@ -142,13 +152,13 @@ import Carbon
     /// snapshots expose one, because Chromium and many web editors don't report it reliably.
     private static func verify(_ destination: Destination?) throws {
         guard let destination, let current = capture(), current.pid == destination.pid else {
-            throw failure("You switched apps before Wisp could type. Your text is safe—copy it below.")
+            throw failure("You switched apps before Wisp could type. Your text is safe—copy it below.", code: movedCode)
         }
         if let original = destination.element, let focused = current.element, !CFEqual(original, focused) {
-            throw failure("The cursor moved to a different field. Your text is safe—copy it below.")
+            throw failure("The cursor moved to a different field. Your text is safe—copy it below.", code: movedCode)
         }
         if let focused = current.element ?? destination.element, isSecure(focused) {
-            throw failure("Wisp does not insert into password fields.")
+            throw failure("Wisp does not insert into password fields.", code: secureCode)
         }
     }
     private static func isSecure(_ element: AXUIElement) -> Bool {
@@ -262,5 +272,7 @@ import Carbon
         }
     }
     static func copy(_ text: String) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }
-    private static func failure(_ message: String) -> NSError { NSError(domain: "Wisp", code: 2, userInfo: [NSLocalizedDescriptionKey: message]) }
+    /// Error codes `verify` uses, so a refused sentence can say why: the person moved on, or the field is a password field.
+    static let movedCode = 4, secureCode = 3
+    private static func failure(_ message: String, code: Int = 2) -> NSError { NSError(domain: "Wisp", code: code, userInfo: [NSLocalizedDescriptionKey: message]) }
 }

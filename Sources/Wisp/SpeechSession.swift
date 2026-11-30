@@ -42,6 +42,13 @@ struct Sentence {
     /// Audio seconds where the last final result ended, and where the previous sentence's audio was cut.
     private var heardUntil = 0.0
     private var cut = 0.0
+    /// Audio seconds where the current sentence's first final words began (any lane), so Parakeet skips the silence
+    /// or background before them: given 3.7 s of room noise first, it once wrote 11 words for "Yeah, she's so cool, no?".
+    private var firstHeard: Double?
+    /// How much audio before Apple's first words Parakeet still gets, for a soft first syllable.
+    static let leadIn = 0.3
+    /// The cancelled analyzer's shutdown, which the next session waits for.
+    private var teardown: Task<Void, Never>?
     /// Created at launch with the app's model, which is when the Accurate model should start loading.
     init() { _ = AccurateModel.shared }
     /// The lane shown live; switches only when another language is clearly more confident.
@@ -86,7 +93,7 @@ struct Sentence {
         diagnostics?.close(); finishedDiagnostics?.close(); finishedDiagnostics = nil
         diagnostics = DiagnosticsRecorder.enabled ? DiagnosticsRecorder() : nil
         tape = AccurateModel.shared.isActive ? SampleTape() : nil
-        heardUntil = 0; cut = 0
+        heardUntil = 0; cut = 0; firstHeard = nil
         let bridge = AudioBridge(maxBufferedSeconds: 90, diagnostics: diagnostics, tape: tape) { [weak self] level in
             Task { @MainActor in
                 guard self?.generation == token else { return }
@@ -120,6 +127,10 @@ struct Sentence {
         let locales = await SpeechAssets.locales(for: requested)
         guard !locales.isEmpty else { throw failure("None of your chosen languages is available for on-device dictation. Pick another in Wisp Settings.") }
         await SpeechAssets.reserve(locales)
+        // The speech service refuses a new analyzer ("RecogRejected") while the last one is still shutting down,
+        // e.g. a command started right after a push-to-talk press. The microphone is already buffering, so waiting loses nothing.
+        await teardown?.value
+        guard token == generation else { throw CancellationError() }
         // Voice activity detection drives auto-stop. If it can't be prepared, dictation still works on text and level alone.
         do { try await prepare(token: token, bridge: bridge, native: native, locales: locales, detect: true) }
         catch is CancellationError { throw CancellationError() }
@@ -166,6 +177,10 @@ struct Sentence {
                                          "start": result.range.start.seconds, "duration": result.range.duration.seconds])
                     // A word or two at very low confidence is noise heard as speech (".2", a cough); leave it out.
                     if result.isFinal { heardUntil = max(heardUntil, result.range.end.seconds) }
+                    if result.isFinal, !(confidence.map { $0 < Self.noiseConfidence } == true && Usage.wordCount(text) <= 2),
+                       Usage.wordCount(text) > 0, result.range.start.seconds >= cut {
+                        firstHeard = min(firstHeard ?? .infinity, result.range.start.seconds)
+                    }
                     if result.isFinal, let confidence, confidence < Self.noiseConfidence, Usage.wordCount(text) <= 2 {
                         diagnostics?.record(["event": "dropped", "locale": lane.locale, "text": text, "confidence": confidence])
                         lane.provisional = ""; lane.live = nil
@@ -267,8 +282,10 @@ struct Sentence {
     /// `EngineChoice` decides whose words to use. Apple's words stand when Parakeet is off, slow, unsure or unsupported.
     private func refine(_ sentence: Sentence, until end: Double) async -> Sentence {
         guard let tape else { return sentence }
-        let audio = tape.take(from: cut, to: end)
-        cut = max(cut, end)
+        // Start just before Apple's first words: Parakeet turns leading silence or background into words.
+        let start = firstHeard.map { max(cut, $0 - Self.leadIn) } ?? cut
+        let audio = tape.take(from: start, to: end)
+        cut = max(cut, end); firstHeard = nil
         guard AccurateModel.shared.isActive, EngineChoice.supports(locale: sentence.locale) else { return sentence }
         let seconds = Double(audio.count) / tape.rate
         let started = Date()
@@ -301,7 +318,10 @@ struct Sentence {
         bridge?.close(); bridge = nil
         setupTask?.cancel(); setupTask = nil
         resultTasks.forEach { $0.cancel() }; resultTasks = []
-        if let analyzer { Task { await analyzer.cancelAndFinishNow() } }
+        if let analyzer {
+            let previous = teardown
+            teardown = Task { await previous?.value; await analyzer.cancelAndFinishNow() }
+        }
         analyzer = nil
         isDownloadingAssets = false
     }

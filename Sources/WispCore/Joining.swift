@@ -11,11 +11,12 @@ public enum Joining {
         return " "
     }
     /// The text to put before the first sentence typed into a field, given the character just before the cursor
-    /// there: a space after a sentence or clause mark ("…on Thursday." then "Mike, check…"). Nothing at the start
-    /// of a field, after a space or line break, after a word (the cursor may be inside it), or before punctuation.
+    /// there: a space after a word, a number or a sentence or clause mark ("…on Thursday." then "Mike, check…";
+    /// "…is done" then "How's it going", not "doneHow's"). Nothing at the start of a field, after a space or line break,
+    /// after an opening bracket or quote, or before punctuation.
     public static func lead(before: Character?, next: String) -> String {
         guard let before, let first = next.first else { return "" }
         if first.isWhitespace || ",.;:!?)]}%".contains(first) { return "" }
-        return ".!?…,;:)]}”".contains(before) ? " " : ""
+        return before.isLetter || before.isNumber || ".!?…,;:)]}”".contains(before) ? " " : ""
     }
 }

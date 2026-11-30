@@ -35,7 +35,7 @@ final class FnGestureTests: XCTestCase {
     func testPlainNUntouched() { XCTAssertEqual(run([.keyDown(code: 45, fnDown: false, otherModifiers: false, autorepeat: false), nUp]), "none none") }
     let rDown = FnGesture.Event.keyDown(code: 15, fnDown: true, otherModifiers: false, autorepeat: false)
     let rUp = FnGesture.Event.keyUp(code: 15)
-    func testFnVPastesLast() { XCTAssertEqual(run([fnDown, .keyDown(code: 9, fnDown: true, otherModifiers: false, autorepeat: false), .keyUp(code: 9), fnUp]), "none+hold1 pasteLast+eat none+eat none") }
+    func testFnVIsNotAShortcut() { XCTAssertEqual(run([fnDown, .keyDown(code: 9, fnDown: true, otherModifiers: false, autorepeat: false), .keyUp(code: 9), fnUp]), "none+hold1 none none none") }
     func testFnRDrivesCommandMode() { XCTAssertEqual(run([fnDown, rDown, .keyDown(code: 15, fnDown: true, otherModifiers: false, autorepeat: true), fnUp, rUp]), "none+hold1 commandPress+eat none+eat none commandRelease+eat") }
     func testResetReleasesCommandMode() { XCTAssertEqual(run([fnDown, rDown, .reset]), "none+hold1 commandPress+eat commandRelease") }
 }

@@ -37,6 +37,10 @@ public enum Corrections {
         guard let pair = found.values.first ?? merged(said: said, typed: typed) else { return nil }
 
         let heard = pair.heard, written = pair.written
+        // The heard word with text stuck to one end isn't a respelling: the paste ran into the text around it
+        // ("…was done" + "How's it going" reads as "doneHow's"), so nothing was corrected.
+        let lowHeard = heard.lowercased(), lowWritten = written.lowercased()
+        guard lowWritten == lowHeard || !(lowWritten.hasPrefix(lowHeard) || lowWritten.hasSuffix(lowHeard)) else { return nil }
         guard written.count >= 3, written.contains(where: { $0.isLetter }), lowercasedFirst(heard) != lowercasedFirst(written) else { return nil }
         let innerCapital = written.dropFirst().contains(where: { $0.isUppercase })
         if heard.lowercased() == written.lowercased() {

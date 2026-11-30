@@ -168,7 +168,8 @@ check("Stray marks after a word still collapse", Segmenting.tidy("Okay.,"), "Oka
 check("Space after a sentence already in the field", Joining.lead(before: ".", next: "Mike, check the deck."), " ")
 check("No space at the start of a field", Joining.lead(before: nil, next: "Mike"), "")
 check("No space after a space or line break", Joining.lead(before: " ", next: "Mike") + Joining.lead(before: "\n", next: "Mike"), "")
-check("No space after a word", Joining.lead(before: "e", next: "Mike"), "")
+check("Space after a word or number", Joining.lead(before: "e", next: "How's it going") + "|" + Joining.lead(before: "0", next: "Cool"), " | ")
+check("No space after an opening bracket or quote", Joining.lead(before: "(", next: "Mike") + Joining.lead(before: "“", next: "Mike"), "")
 check("No space before punctuation", Joining.lead(before: ".", next: ", then"), "")
 // Built-in tech vocabulary
 let everyday: Set<String> = ["get", "setting", "it", "up", "for"]
@@ -252,6 +253,10 @@ check("Imported notice names the file", MeetingImport.notice(fileName: "a.m4a"),
 check("Imported speech is one unlabeled voice", MeetingNotes.transcript(MeetingNotes.merge([.init(speaker: .me, start: 0, text: "Hi."), .init(speaker: .me, start: 3, text: "Hello.")])).joined(separator: "|"), "Hi. Hello.")
 // Accurate model (Parakeet) vs Apple, per sentence
 check("Accurate words win", EngineChoice.pick(apple: " We fixed the onboarding bog.", accurate: "We fixed the onboarding bug.", confidence: 0.95).text, " We fixed the onboarding bug.")
+check("Unsure reading that disagrees keeps Apple's words", EngineChoice.pick(apple: "Yeah, she's so cool, no?", accurate: "Yeah the copy ignore at least so cool no other separate", confidence: 0.76).text, "Yeah, she's so cool, no?")
+check("Unsure reading much longer keeps Apple's words", EngineChoice.pick(apple: "Ship it today.", accurate: "Ship it today and then we will see what the team says.", confidence: 0.8).text, "Ship it today.")
+check("Sure reading wins even when it disagrees", EngineChoice.pick(apple: "Mike check.", accurate: "Mic check.", confidence: 0.9).text, "Mic check.")
+check("Unsure reading that agrees still wins", EngineChoice.pick(apple: "Look back window plus unique key.", accurate: "Look back window plus unique key.", confidence: 0.8).source.rawValue, "accurate")
 check("No answer keeps Apple's words", EngineChoice.pick(apple: "Hello there.", accurate: nil, confidence: 0).text, "Hello there.")
 check("Unsure short reading is noise", EngineChoice.pick(apple: "", accurate: "Yeah.", confidence: 0.63).text, "")
 check("A much shorter reading never replaces Apple's", EngineChoice.pick(apple: "Hi Alex, the beta goes out next Tuesday and the page is ready.", accurate: "Hi Alex.", confidence: 0.97).text, "Hi Alex, the beta goes out next Tuesday and the page is ready.")
@@ -398,12 +403,15 @@ check("Fn + N toggles notes and eats N", fnRun([fnDown, nDown, .holdElapsed(pres
 check("Fn + N while talking toggles notes without a release", fnRun([fnDown, .holdElapsed(press: 1), nDown, nUp, fnUp]), "none+hold1 startPushToTalk toggleNotes+eat none+eat none")
 check("Plain N untouched", fnRun([.keyDown(code: 45, fnDown: false, otherModifiers: false, autorepeat: false), nUp]), "none none")
 let rDown = FnGesture.Event.keyDown(code: 15, fnDown: true, otherModifiers: false, autorepeat: false), rUp = FnGesture.Event.keyUp(code: 15)
-check("Fn + V pastes last and eats V", fnRun([fnDown, .keyDown(code: 9, fnDown: true, otherModifiers: false, autorepeat: false), .keyUp(code: 9), fnUp]), "none+hold1 pasteLast+eat none+eat none")
+check("Fn + V is not a shortcut; V reaches the app", fnRun([fnDown, .keyDown(code: 9, fnDown: true, otherModifiers: false, autorepeat: false), .keyUp(code: 9), fnUp]), "none+hold1 none none none")
 check("Fn + R press and release drive command mode", fnRun([fnDown, rDown, .keyDown(code: 15, fnDown: true, otherModifiers: false, autorepeat: true), fnUp, rUp]), "none+hold1 commandPress+eat none+eat none commandRelease+eat")
 check("Reset while R is held releases command mode", fnRun([fnDown, rDown, .reset]), "none+hold1 commandPress+eat commandRelease")
 let techWords: (String) -> Bool = { ["the","we","run","on","pods","list","all","push","to","today","it","check","in","with"].contains($0.lowercased()) }
 check("Learns two heard words retyped as one", Corrections.learned(inserted: "We run cube CTL on all pods.", field: "We run kubectl on all pods.", isWord: techWords)?.spoken ?? "-", "cube CTL")
 check("Learned merge keeps the written word", Corrections.learned(inserted: "Push it to get hub today.", field: "Push it to GitHub today.", isWord: techWords)?.written ?? "-", "GitHub")
+check("A paste run into the text before isn't a correction", Corrections.learned(inserted: "How's it going today?", field: "That part is doneHow's it going today?", isWord: { _ in false })?.written ?? "-", "-")
+check("A paste run into a number isn't a correction", Corrections.learned(inserted: "Cool, that works fine.", field: "Order 10Cool, that works fine.", isWord: { _ in false })?.written ?? "-", "-")
+check("A paste run into the text after isn't a correction", Corrections.learned(inserted: "Send it to the team", field: "Send it to the teamwork list", isWord: { _ in false })?.written ?? "-", "-")
 check("A deleted word isn't a merge", Corrections.learned(inserted: "Check in with the team today.", field: "Check in with team today.", isWord: { _ in false })?.written ?? "-", "-")
 // Everyday comparisons on the Analytics page
 check("Ideas prefer a few of something", TimeBack.ideas(for: 65 * 60).map { "\($0.count) \($0.label)" }.joined(separator: ", "), "6 10-minute meditations, 3 power naps, 2 sitcom episodes")

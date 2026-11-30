@@ -78,4 +78,12 @@ final class EngineChoiceTests: XCTestCase {
         XCTAssertEqual(MeetingEvent.pick(events, at: nine)?.title, "Launch sync")
         XCTAssertEqual(MeetingEvent.context(events[1]), "Calendar event: Launch sync. Invited: Priya, Alex.")
     }
+    func testUnsureDisagreeingReadingKeepsApple() {
+        XCTAssertEqual(EngineChoice.pick(apple: "Yeah, she's so cool, no?", accurate: "Yeah the copy ignore at least so cool no other separate", confidence: 0.76).text, "Yeah, she's so cool, no?")
+        XCTAssertEqual(EngineChoice.pick(apple: "Ship it today.", accurate: "Ship it today and then we will see what the team says.", confidence: 0.8).text, "Ship it today.")
+    }
+    func testSureOrAgreeingReadingWins() {
+        XCTAssertEqual(EngineChoice.pick(apple: "Mike check.", accurate: "Mic check.", confidence: 0.9).text, "Mic check.")
+        XCTAssertEqual(EngineChoice.pick(apple: "Look back window plus unique key.", accurate: "Look back window plus unique key.", confidence: 0.8).source, .accurate)
+    }
 }

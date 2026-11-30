@@ -17,6 +17,12 @@ final class CorrectionsTests: XCTestCase {
     func testIgnoresUnchangedSentence() {
         XCTAssertNil(learn("Deploy to the cubernetes cluster.", "Deploy to the cubernetes cluster."))
     }
+    func testIgnoresPasteRunIntoTextAround() {
+        let any: (String) -> Bool = { _ in false }
+        XCTAssertNil(Corrections.learned(inserted: "How's it going today?", field: "That part is doneHow's it going today?", isWord: any))
+        XCTAssertNil(Corrections.learned(inserted: "Cool, that works fine.", field: "Order 10Cool, that works fine.", isWord: any))
+        XCTAssertNil(Corrections.learned(inserted: "Send it to the team", field: "Send it to the teamwork list", isWord: any))
+    }
     func testIgnoresTwoChangedWords() {
         XCTAssertNil(learn("Deploy to the cubernetes cluster.", "Deploy to the Kubernetes klaster."))
     }
