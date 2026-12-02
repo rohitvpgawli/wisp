@@ -37,6 +37,11 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     private var hideGeneration = 0
     /// Whether the pointer was over the notch on the last mouse move, so the pill wakes once per visit.
     private var overNotch = false
+    /// At rest on a screen with a notch the window stays up, drawn as just the camera housing (`rest(on:)`).
+    private var isResting = false
+    /// A two-finger swipe over the notch: how far the fingers have moved down (negative: up), and whether it already acted.
+    private var swipe: CGFloat = 0
+    private var swipeDone = false
     #if DEBUG
     private var renderingOffscreen = false
     #endif
@@ -92,6 +97,12 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         }
         NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
             self?.wakeOnHover(); self?.updateMousePassThrough(); return event
+        }
+        // The window only takes scrolls while the pointer is over the drawn notch, so these are swipes on it.
+        NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel]) { [weak self] event in
+            guard let self, event.window === self.hud else { return event }
+            self.handleSwipe(event)
+            return event
         }
         model.$phase.sink { [weak self] phase in
             self?.dictateItem.title = [.preparing, .listening].contains(phase) ? "Finish Dictation" : "Start Dictation"
@@ -172,12 +183,21 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     }
     func showPanel() {
         // Follow the pointer, so the notch appears on the display you're working on.
-        if activeScreen == nil { activeScreen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main }
+        if activeScreen == nil || isResting { activeScreen = Self.screenUnderPointer() ?? activeScreen ?? NSScreen.main }
         updatePanel()
     }
     func updatePanel() {
         guard model.phase != .ready || model.isPreview || model.idleVisible || model.notesActive else { hidePanel(); return }
         guard let screen = activeScreen ?? NSScreen.main else { return }
+        isResting = false
+        place(on: screen)
+    }
+    /// The screen the pointer is on. `NSMouseInRect` counts a screen's top edge, where the pointer sits when pushed against it;
+    /// `NSRect.contains` doesn't, which made hovering the notch miss.
+    static func screenUnderPointer() -> NSScreen? {
+        NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) })
+    }
+    private func place(on screen: NSScreen) {
         attached = screen.safeAreaInsets.top > 0
         if attached, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
             cameraWidth = max(150, right.minX - left.maxX)
@@ -209,8 +229,11 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         }
         updateMousePassThrough()
     }
-    /// Fade out, then remove the window, unless something asked it to show again meanwhile.
+    /// With a notch to rest in, fold into it (`rest(on:)`). Otherwise fade out, then remove the window, unless something
+    /// asked it to show again meanwhile.
     private func hidePanel() {
+        if let screen = restingScreen() { rest(on: screen); return }
+        isResting = false
         guard hud.isVisible else { return }
         hideGeneration += 1
         let generation = hideGeneration
@@ -224,6 +247,34 @@ typealias ViewState<Value> = SwiftUI.State<Value>
             }
         })
     }
+    /// The notched screen to rest on: the current one if it has a notch, else any that does (none with the lid closed).
+    private func restingScreen() -> NSScreen? {
+        if let screen = activeScreen, screen.safeAreaInsets.top > 0 { return screen }
+        return NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 })
+    }
+    /// At rest the window stays up, drawn as exactly the camera housing: nothing on the menu bar, nothing covering its
+    /// items, and hovering, clicking or swiping the notch always reaches it. Removing the window and waking it from a
+    /// mouse monitor missed hovers at the screen's top edge and could bring the pill back tucked out of sight.
+    private func rest(on screen: NSScreen) {
+        hideGeneration += 1   // a fade-out under way must not remove the window
+        isResting = true
+        activeScreen = screen
+        if model.tucked { model.tucked = false }
+        if !model.folded { model.folded = true }
+        place(on: screen)
+    }
+    /// Two fingers down on the notch bring the resting pill out; two fingers up fold it away.
+    private func handleSwipe(_ event: NSEvent) {
+        guard event.hasPreciseScrollingDeltas, event.momentumPhase.isEmpty else { return }
+        if event.phase.contains(.began) || event.phase.contains(.mayBegin) { swipe = 0; swipeDone = false }
+        guard model.phase == .ready, !model.notesActive, !model.isPreview, HUDView.isCompact(model) else { return }
+        // Positive when the fingers move down, whichever way scrolling is set to go.
+        swipe += event.isDirectionInvertedFromDevice ? event.scrollingDeltaY : -event.scrollingDeltaY
+        guard !swipeDone, abs(swipe) > 24 else { return }
+        swipeDone = true
+        HUDView.haptic()
+        if swipe > 0 { model.tucked = false; model.showIdle() } else if model.idleVisible { model.hideIdle() }
+    }
     private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     /// The part of the window that is actually drawn right now.
     private func visibleRect() -> NSRect {
@@ -235,7 +286,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     private func updateMousePassThrough() {
         guard hud.isVisible else { return }
         updateTuck()
-        let inside = visibleRect().contains(NSEvent.mouseLocation)
+        let inside = NSMouseInRect(NSEvent.mouseLocation, visibleRect(), false)
         if hud.ignoresMouseEvents == inside { hud.ignoresMouseEvents = !inside }
     }
     /// The resting pill hides a minute after it shows. Reaching the notch (or the top center of a screen without one)
@@ -243,13 +294,14 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     private func wakeOnHover() {
         guard model.phase == .ready, !model.isPreview, !model.notesActive else { overNotch = false; return }
         let pointer = NSEvent.mouseLocation
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) else { overNotch = false; return }
+        guard let screen = Self.screenUnderPointer() else { overNotch = false; return }
         var center = screen.frame.midX, half: CGFloat = 75, band: CGFloat = 4
         if screen.safeAreaInsets.top > 0, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
             center = (left.maxX + right.minX) / 2; half = (right.minX - left.maxX) / 2; band = screen.safeAreaInsets.top
         }
         let over = abs(pointer.x - center) <= half && pointer.y >= screen.frame.maxY - band
-        if over && !overNotch { model.showIdle() }
+        // Reaching the notch always brings the wings out, even if they were tucked when the pill last folded away.
+        if over && !overNotch { model.tucked = false; model.showIdle() }
         overNotch = over
     }
     /// Beside a notch the resting pill's wings sit on the menu bar, over the first items on each side. While the pointer is
@@ -258,7 +310,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         #if DEBUG
         if renderingOffscreen { return }
         #endif
-        guard let screen = activeScreen else { return }
+        guard let screen = activeScreen, !isResting else { return }
         let pointer = NSEvent.mouseLocation
         let inBar = attached && pointer.x >= screen.frame.minX && pointer.x <= screen.frame.maxX && pointer.y >= panelTop - headerHeight
         let overCamera = abs(pointer.x - panelCenter) <= cameraWidth / 2

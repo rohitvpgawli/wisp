@@ -373,8 +373,10 @@ struct HUDView: View {
                     NotchHeader(phase: model.phase, level: model.audioLevel, startedAt: model.startedAt, preview: model.isPreview,
                                 cameraWidth: Self.gap(camera: cameraWidth, attached: attached, compact: compact), height: headerHeight,
                                 shortcut: Hotkeys.pushToTalkKey, inserted: model.justInserted, removed: model.justRemoved, expand: {
+                        Self.haptic()
                         if model.phase == .ready { model.begin() } else { model.expanded.toggle() }
                     }, stop: {
+                        Self.haptic()
                         if model.phase == .listening { model.finish() } else if model.phase == .ready { model.begin() } else { model.expanded.toggle() }
                     })
                 }
@@ -399,6 +401,8 @@ struct HUDView: View {
                     .transition(.opacity.animation(.easeInOut(duration: reduceMotion ? 0.15 : 0.5)))
             }
             outline.fill(.black)
+                // Folded at rest the header is see-through and takes no clicks, so the notch itself starts dictation.
+                .onTapGesture { if model.phase == .ready && Self.isCompact(model) { Self.haptic(); model.begin() } }
         }
         // Appearing and hiding at rest: a slower, softer unfold and fold. Listed first so it wins over the shape spring below.
         .animation(reduceMotion ? .easeOut(duration: 0.15) : model.folded ? .smooth(duration: 0.42) : .spring(response: 0.6, dampingFraction: 0.82), value: model.folded)
@@ -411,6 +415,9 @@ struct HUDView: View {
         .padding(.top, Self.glowTop(attached: attached))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
+    /// A click on the Force Touch trackpad for every click, tap or swipe on the notch. macOS plays it only while a finger is
+    /// on the trackpad, which is exactly when the notch is clicked, so starting from the Fn key stays silent.
+    static func haptic() { NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now) }
     /// Room the window keeps around the shape for the glow. Attached to the notch there's nothing above the screen's edge.
     static let glowMargin: CGFloat = NotchGlow.reach
     static func glowTop(attached: Bool) -> CGFloat { attached ? 0 : glowMargin }
