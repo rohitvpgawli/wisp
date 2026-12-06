@@ -4,6 +4,12 @@ A native macOS dictation app that lives in the notch. Hold Fn to speak and relea
 
 Speech is transcribed on your Mac using Apple’s SpeechAnalyzer and the optional Accurate model. Wisp runs on Apple silicon with macOS 26 or later.
 
+Wisp is free and open source under the [MIT licence](LICENSE).
+
+## Download
+
+**[Download Wisp for Mac](https://github.com/rohitvpgawli/wisp/releases/latest/download/Wisp.dmg)**: signed with Developer ID and notarized by Apple. Open the DMG and drag Wisp to Applications. All releases are on the [Releases page](https://github.com/rohitvpgawli/wisp/releases); more at [quietmachines.fyi/wisp](https://quietmachines.fyi/wisp).
+
 ## How it works
 
 - **Hold Fn** and speak. Release Fn to insert your words at the cursor.
@@ -77,3 +83,7 @@ log stream --predicate 'subsystem == "studio.wisp.mac"'
 ## Status
 
 Development alpha. A posted paste is not proof an editor accepted the text, so compatibility needs live testing across apps (Notes, Chrome/Gmail/Docs, Slack, Discord, VS Code, Terminal). Up to two languages can be chosen in Settings, but only English has been evaluated; no AI rewriting, voice editing, or context awareness yet. The go-live checklist is in [docs/go-live-checklist.md](docs/go-live-checklist.md).
+
+## Licence
+
+MIT. See [LICENSE](LICENSE). Third-party components are listed in [Resources/ThirdPartyNotices.txt](Resources/ThirdPartyNotices.txt).
