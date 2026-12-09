@@ -34,7 +34,7 @@ struct MainView: View {
     @AppStorage(FnKeySetting.keepKey) private var keepFn = true
     @ViewState private var launchAtLogin = SMAppService.mainApp.status == .enabled
     private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
-    private let tabs = [("Home", "square.grid.2x2"), ("Notes", "note.text"), ("Analytics", "chart.bar.xaxis"), ("History", "clock.arrow.circlepath"), ("Dictionary", "character.book.closed"), ("Snippets", "text.quote"), ("Settings", "slider.horizontal.3"), ("Support", "lifepreserver")]
+    private let tabs = [("Home", "square.grid.2x2"), ("Notes", "note.text"), ("Analytics", "chart.bar.xaxis"), ("History", "clock.arrow.circlepath"), ("Dictionary", "character.book.closed"), ("Snippets", "text.quote"), ("Settings", "slider.horizontal.3"), ("Support", "lifepreserver"), ("Quiet Machines", "square.stack.3d.up")]
     static let noSubscriptions = "F*ck Subscriptions"
     var body: some View {
         HStack(spacing: 0) {
@@ -47,6 +47,9 @@ struct MainView: View {
                         case "Support":
                             pageHeading("Support", "Real people, one email away.")
                             QMSupportPage(accent: WispStyle.accent, accentInk: .white)
+                        case "Quiet Machines":
+                            pageHeading("More from Quiet Machines", "Two more Mac apps from the people who make Wisp. Each is paid for once.")
+                            MoreQuietMachinesPage()
                         case Self.noSubscriptions:
                             pageHeading(Self.noSubscriptions, "Pay once. Keep it for good.")
                             QMNoSubscriptionsPage(accent: WispStyle.accent)
