@@ -97,9 +97,9 @@ For each app: dictate two sentences hands-free into the main text field. Pass = 
 | Developer ID signing | Partial | [scripts/release.sh](../scripts/release.sh) requires a Developer ID identity. Needs a real run with your certificate. |
 | Notarization and stapling | Partial | Script covers it. Needs a `wisp-notary` profile and a successful run. |
 | Installer format | Held | DMG planned; ships as a zip until then. |
-| Auto-update | Held | Sparkle 2 planned. Until it ships, every fix means customers re-download. |
+| Auto-update | Partial | Sparkle 2.10.1 wired in (`Sources/Wisp/Updates.swift`, `build-app.sh`, `release.sh`; steps in [docs/updates.md](updates.md)). Needs the update key (`scripts/setup-updates.sh`) and a first real release. Confirm an update keeps the Accessibility grant. 0.2.0 has no updater, so its users update by hand once. |
 | Minimum OS and Mac type | Decision | Requires macOS 26 and Apple silicon. BetterWispr supports macOS 14+ and Intel. Decide whether to add a fallback recognizer for older systems. |
-| Release notes and changelog | Missing | Needed for the auto-update feed. |
+| Release notes and changelog | Partial | `docs/release-notes/<version>.md` shows in the update window when present. |
 | Uninstall guide | Missing | Document where Wisp keeps data (`~/Library/Application Support/Wisp`) and how to remove permissions. |
 
 ## 5. Commerce
@@ -122,8 +122,8 @@ For each app: dictate two sentences hands-free into the main text field. Pass = 
 
 | Item | Status | Evidence / next step |
 |---|---|---|
-| "No network code" | Done today | `grep` finds no networking in `Sources/`. This claim becomes false once updates or licensing are added. |
-| Update checks | Missing | Reword the claim to "no audio or text leaves your Mac; the app only checks for updates and licenses". |
+| "No network code" | Retired | No longer true from the release after 0.2.0: Sparkle checks for updates, and the optional email box sends the typed address. The README says so. |
+| Update checks | Done | README Privacy names all three network requests. Reword the website's Wisp privacy page when the first build with updates ships. |
 | Opt-in crash reports | Done | Settings → *Keep crash reports* (off by default): MetricKit crash and hang reports kept in `~/Library/Application Support/Wisp/CrashReports` (newest 10). Nothing is sent; the person attaches them with Send Feedback. Turning it off deletes them. |
 | Unreadable state.json | Done | Moved aside as `state.unreadable-<date>.json`, never overwritten; missing keys load as defaults. |
 | Analytics on the Analytics tab | Done | Stays local in `state.json`. Numbers only, no text. |

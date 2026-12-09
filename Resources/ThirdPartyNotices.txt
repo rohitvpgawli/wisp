@@ -1,6 +1,6 @@
 Wisp — third-party notices
 
-Wisp's optional Accurate model and voice model (Tell voices apart) use the following. Pausing Music and Spotify follows the approach of BetterWispr (https://github.com/opennookorg/betterwispr, Apache-2.0), as does recognizing meeting pages by window title. Everything else in Wisp is Wisp's own code and Apple's frameworks.
+Wisp's optional Accurate model and voice model (Tell voices apart) use the following. Pausing Music and Spotify follows the approach of BetterWispr (https://github.com/opennookorg/betterwispr, Apache-2.0), as does recognizing meeting pages by window title. Updates are installed by Sparkle (below). Everything else in Wisp is Wisp's own code and Apple's frameworks.
 
 ================================================================================
 NVIDIA Parakeet TDT 0.6B v3 (speech model, downloaded on request)
@@ -827,3 +827,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+================================================================================
+Sparkle (app updates, bundled in Contents/Frameworks)
+================================================================================
+Project: https://sparkle-project.org, https://github.com/sparkle-project/Sparkle
+Licence: MIT. Copyright the Sparkle Project authors and contributors.
+The full licence, including the licences of the components Sparkle bundles, is at
+https://github.com/sparkle-project/Sparkle/blob/2.x/LICENSE

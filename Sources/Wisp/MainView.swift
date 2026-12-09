@@ -19,6 +19,7 @@ enum WispStyle {
 
 struct MainView: View {
     @ObservedObject var model: Model
+    @ObservedObject private var updates = Updates.shared
     @ViewState private var selection = "Home"
     @ViewState private var demo: Model.Phase = .listening
     @ViewState private var microphoneAllowed = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
@@ -343,6 +344,10 @@ struct MainView: View {
                 }.padding(16)
                 Divider()
                 settingToggle("Launch at login", "Ready whenever you open your Mac.", value: Binding(get: { launchAtLogin }, set: setLaunchAtLogin))
+                if updates.isAvailable {
+                    Divider()
+                    settingToggle("Install updates automatically", "Wisp checks quietmachines.fyi once a day and installs a new version the next time it quits. Only your Wisp and macOS versions are sent.", value: $updates.automatic)
+                }
             }
             if !systemNotice.isEmpty { Text(systemNotice).font(.system(size: 11)).foregroundStyle(.secondary) }
             VStack(alignment: .leading, spacing: 3) {

@@ -251,6 +251,8 @@ struct OnboardingView: View {
             .overlay(RoundedRectangle(cornerRadius: 13).stroke(practiceFocused ? WispStyle.accent.opacity(0.6) : WispStyle.line, lineWidth: 1))
             practiceStatus.font(.system(size: 12)).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4)
             FnKeyHint().padding(.horizontal, 4)
+            // Once dictation works: an optional email sign-up (StayInTouch.swift). Nothing is sent unless they press the button.
+            if practiceDone { StayInTouchCard().transition(.opacity) }
         }
         .onAppear { Insertion.allowsPracticeField = true; practiceFocused = true }
         .onDisappear { Insertion.allowsPracticeField = false }
