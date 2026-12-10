@@ -45,7 +45,8 @@ rm -rf "$UPDATES"; mkdir -p "$UPDATES"
 cp "$ZIP" "$UPDATES/"
 # Optional release notes: docs/release-notes/<version>.md shows in the update window.
 [ -f "docs/release-notes/$VERSION.md" ] && cp "docs/release-notes/$VERSION.md" "$UPDATES/Wisp-$VERSION.md"
-"$SPARKLE_BIN/generate_appcast" --download-url-prefix "https://github.com/rohitvpgawli/wisp/releases/download/v$VERSION/" "$UPDATES"
+# --embed-release-notes: the notes travel inside appcast.xml (Markdown), so no notes URL has to exist.
+"$SPARKLE_BIN/generate_appcast" --embed-release-notes --download-url-prefix "https://github.com/rohitvpgawli/wisp/releases/download/v$VERSION/" "$UPDATES"
 grep -q "sparkle:edSignature" "$UPDATES/appcast.xml" || { echo "appcast.xml has no signature. Is the update key in this Mac's keychain?" >&2; exit 1; }
 git tag -a "v$VERSION" -m "Wisp $VERSION"
 echo "Release ready: $ZIP and $UPDATES/appcast.xml (tagged v$VERSION)."

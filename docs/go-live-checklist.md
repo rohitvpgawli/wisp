@@ -94,12 +94,12 @@ For each app: dictate two sentences hands-free into the main text field. Pass = 
 
 | Item | Status | Evidence / next step |
 |---|---|---|
-| Developer ID signing | Partial | [scripts/release.sh](../scripts/release.sh) requires a Developer ID identity. Needs a real run with your certificate. |
-| Notarization and stapling | Partial | Script covers it. Needs a `wisp-notary` profile and a successful run. |
-| Installer format | Held | DMG planned; ships as a zip until then. |
-| Auto-update | Partial | Sparkle 2.10.1 wired in (`Sources/Wisp/Updates.swift`, `build-app.sh`, `release.sh`; steps in [docs/updates.md](updates.md)). Needs the update key (`scripts/setup-updates.sh`) and a first real release. Confirm an update keeps the Accessibility grant. 0.2.0 has no updater, so its users update by hand once. |
+| Developer ID signing | Done | 0.3.0 (2026-12-09) signed with Developer ID Application: One Trinity Consulting Inc., Sparkle signed inside out by `build-app.sh`. |
+| Notarization and stapling | Done | 0.3.0: app and DMG both accepted by notarytool and stapled by `release.sh`; the published DMG and update zip pass `spctl` as "Notarized Developer ID". |
+| Installer format | Done | Signed, notarized DMG (Wisp.app + Applications link) made by `release.sh`; `releases/latest/download/Wisp.dmg` serves it. |
+| Auto-update | Partial | Sparkle 2.10.1 live from 0.3.0: feed `quietmachines.fyi/wisp/appcast.xml` → the GitHub release, EdDSA-signed (verified after download). Still to prove: the first real update (0.3.0 → next) installs and keeps the Accessibility grant. 0.2.0 has no updater, so its users download 0.3.0 once. Private key backup: export with `generate_keys -x`, keep it offline. |
 | Minimum OS and Mac type | Decision | Requires macOS 26 and Apple silicon. BetterWispr supports macOS 14+ and Intel. Decide whether to add a fallback recognizer for older systems. |
-| Release notes and changelog | Partial | `docs/release-notes/<version>.md` shows in the update window when present. |
+| Release notes and changelog | Done | `docs/release-notes/<version>.md`, embedded in the appcast (Markdown) and used for the GitHub release. |
 | Uninstall guide | Missing | Document where Wisp keeps data (`~/Library/Application Support/Wisp`) and how to remove permissions. |
 
 ## 5. Commerce
