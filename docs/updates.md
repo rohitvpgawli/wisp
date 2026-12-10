@@ -24,8 +24,10 @@ the update key. Only the Mac that holds the private key can sign updates, so a s
    tags `v0.3.0` and writes `dist/updates/` (the zip, the notes and a signed `appcast.xml`). macOS asks once to let
    it use the update key: choose *Always Allow*.
 4. `git push origin v0.3.0`.
-5. Make the GitHub release `v0.3.0`. Attach everything in `dist/updates/` plus `Wisp.dmg` (the website's download
-   button points to `releases/latest/download/Wisp.dmg`). Publish it as the latest release.
+5. Make the GitHub release `v0.3.0`. Attach everything in `dist/updates/` plus `dist/Wisp.dmg` and
+   `dist/Wisp-0.3.0.dmg` (release.sh signs, notarizes and staples the DMG; the website's download button points to
+   `releases/latest/download/Wisp.dmg`). Publish it as the latest release:
+   `gh release create v0.3.0 dist/updates/* dist/Wisp.dmg dist/Wisp-0.3.0.dmg --title "Wisp 0.3.0" --notes-file docs/release-notes/0.3.0.md`
 
 Within a day every copy with updates on has found it.
 

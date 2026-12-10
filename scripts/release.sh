@@ -28,6 +28,16 @@ xcrun stapler staple "$APP"
 rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"
 spctl --assess --type execute --verbose "$APP"
+# The download people install from: Wisp.app beside an Applications link (dragging it there avoids App Translocation,
+# which breaks the Accessibility grant). The DMG is signed, notarized and stapled too, so it opens offline cleanly.
+DMG="dist/Wisp-$VERSION.dmg"
+STAGE="$(mktemp -d)"; ditto "$APP" "$STAGE/Wisp.app"; ln -s /Applications "$STAGE/Applications"
+rm -f "$DMG"; hdiutil create -volname Wisp -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null; rm -rf "$STAGE"
+codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG"
+xcrun notarytool submit "$DMG" --keychain-profile "${NOTARY_PROFILE:-wisp-notary}" --wait
+xcrun stapler staple "$DMG"
+spctl --assess --type open --context context:primary-signature --verbose "$DMG"
+cp "$DMG" dist/Wisp.dmg   # the website and README link to releases/latest/download/Wisp.dmg
 # The update feed. generate_appcast signs the zip with the private key in your login keychain (macOS asks to allow it).
 SPARKLE_BIN="$(dirname "$(find .build/artifacts -name generate_appcast -path '*/bin/*' | head -1)")"
 UPDATES=dist/updates
@@ -39,4 +49,4 @@ cp "$ZIP" "$UPDATES/"
 grep -q "sparkle:edSignature" "$UPDATES/appcast.xml" || { echo "appcast.xml has no signature. Is the update key in this Mac's keychain?" >&2; exit 1; }
 git tag -a "v$VERSION" -m "Wisp $VERSION"
 echo "Release ready: $ZIP and $UPDATES/appcast.xml (tagged v$VERSION)."
-echo "Next: git push origin v$VERSION, then attach everything in $UPDATES and your Wisp.dmg to the GitHub release v$VERSION and publish it as the latest release."
+echo "Next: git push origin v$VERSION, then attach everything in $UPDATES plus dist/Wisp.dmg and $DMG to the GitHub release v$VERSION and publish it as the latest release."

@@ -55,7 +55,7 @@ struct StayInTouchCard: View {
                 TextField("you@example.com", text: $email).textFieldStyle(.roundedBorder).textContentType(.emailAddress)
                     .onSubmit { send() }
                 Button(phase == .sending ? "Adding…" : "Keep me posted") { send() }
-                    .buttonStyle(SoftButtonStyle(prominent: true))
+                    .buttonStyle(SoftButtonStyle())
                     .disabled(phase == .sending || !StayInTouch.looksLikeEmail(email.trimmingCharacters(in: .whitespaces)))
             }
             Toggle("Also tell me about other Quiet Machines apps", isOn: $otherApps).toggleStyle(.checkbox).font(.system(size: 11))

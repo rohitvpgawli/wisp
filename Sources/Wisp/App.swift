@@ -590,14 +590,23 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     }
     /// Renders each welcome-guide step off-screen (light and dark) with this Mac's real permission state, then quits.
     private func snapshotOnboarding(to directory: String) {
+        // The window as a first run opens it; it must fit a 13-inch screen.
+        let wasOnboarded = model.onboarded
+        model.onboarded = false
+        let probe = makeMainWindow()
+        probe.orderFrontRegardless()
+        RunLoop.main.run(until: Date().addingTimeInterval(1))
+        print("Welcome window \(probe.frame.size), minimum \(probe.contentMinSize), screen \(NSScreen.main?.visibleFrame.size ?? .zero)")
+        probe.close(); model.onboarded = wasOnboarded
         let canvas = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: House.defaultSize.width, height: House.defaultSize.height), styleMask: [.borderless], backing: .buffered, defer: false)
         canvas.orderFrontRegardless()
         Task { @MainActor in
             for step in OnboardingStep.allCases {
-                let host = NSHostingView(rootView: OnboardingView(model: model, step: step).frame(width: 920, height: 680))
+                let size = OnboardingView.windowSize
+                let host = NSHostingView(rootView: OnboardingView(model: model, step: step).frame(width: size.width, height: size.height))
                 host.sizingOptions = []
                 canvas.contentView = host
-                canvas.setContentSize(NSSize(width: 920, height: 680))
+                canvas.setContentSize(size)
                 for (suffix, appearance) in [("", NSAppearance.Name.aqua), ("-dark", .darkAqua)] {
                     canvas.appearance = NSAppearance(named: appearance)
                     try? await Task.sleep(for: .seconds(step == .speech ? 3 : 1.2))
@@ -727,13 +736,45 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     }
     @objc func openWindow() {
         if window == nil {
-            window = NSWindow(contentRect: NSRect(origin: .zero, size: House.defaultSize), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-            window.title = "Wisp"; window.titlebarAppearsTransparent = true; window.titleVisibility = .hidden
-            window.minSize = House.minSize; window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: RootView(model: model)); window.center()
-            window.setFrameAutosaveName("WispWindow")
+            window = makeMainWindow()
+            // The welcome guide uses a smaller window; finishing it opens the workspace at its own size, and replaying it shrinks back.
+            onboardedWatch = model.$onboarded.dropFirst().removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] onboarded in
+                guard let self, let window = self.window else { return }
+                self.size(window, onboarding: !onboarded, animate: window.isVisible)
+            }
+        } else if !window.isVisible {
+            size(window, onboarding: !model.onboarded, animate: false, keepSize: model.onboarded)
         }
         NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
+    }
+    private var onboardedWatch: AnyCancellable?
+    func makeMainWindow() -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: House.defaultSize), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.title = "Wisp"; window.titlebarAppearsTransparent = true; window.titleVisibility = .hidden
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: RootView(model: model))
+        // SwiftUI sets only the minimum size (RootView floors it per page); this delegate sets the size. With the default
+        // options the welcome guide was measured at zero width, where every wrapped line stacks up, and the window
+        // opened 4,240 pt tall, past the bottom of the screen.
+        host.sizingOptions = [.minSize]
+        window.contentView = host
+        window.setFrameAutosaveName("WispWindow")
+        size(window, onboarding: !model.onboarded, animate: false, keepSize: model.onboarded)
+        return window
+    }
+    /// Fits the window to the guide or the workspace, never larger than the screen it's on, and centred on it the first time.
+    func size(_ window: NSWindow, onboarding: Bool, animate: Bool, keepSize: Bool = false) {
+        let target = onboarding ? OnboardingView.windowSize : House.defaultSize
+        let minimum = onboarding ? OnboardingView.minSize : House.minSize
+        guard let screen = window.screen ?? Self.screenUnderPointer() ?? NSScreen.main else { return }
+        let visible = screen.visibleFrame
+        var frame = window.frame
+        // A remembered workspace size is kept, unless it no longer fits this screen.
+        let wanted = keepSize && window.frame.width >= minimum.width && window.frame.height >= minimum.height ? window.frame.size : target
+        frame.size = NSSize(width: min(wanted.width, visible.width), height: min(wanted.height, visible.height))
+        if keepSize && visible.contains(window.frame) && frame.size == window.frame.size { return }
+        frame.origin = NSPoint(x: visible.midX - frame.width / 2, y: visible.midY - frame.height / 2)
+        window.setFrame(frame, display: true, animate: animate)
     }
     @objc func toggle() { model.toggle() }
     @objc func toggleNotes() { model.toggleNotes() }

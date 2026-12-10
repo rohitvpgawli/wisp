@@ -9,7 +9,11 @@ struct RootView: View {
     var body: some View {
         ZStack {
             if model.onboarded { MainView(model: model).transition(.opacity) }
-            else { OnboardingView(model: model).transition(.opacity) }
+            else {
+                // The window's minimum size comes from here; without a floor the guide was measured at zero width.
+                OnboardingView(model: model).transition(.opacity)
+                    .frame(minWidth: OnboardingView.minSize.width, minHeight: OnboardingView.minSize.height)
+            }
         }.animation(.easeInOut(duration: 0.35), value: model.onboarded)
     }
 }
@@ -25,12 +29,15 @@ struct RootView: View {
 }
 
 enum OnboardingStep: Int, CaseIterable {
-    case welcome, permissions, speech, practice
+    case welcome, permissions, speech, practice, done
 }
 
-/// First run: the two shortcuts and permissions, offline model setup, then a real dictation into a field.
-/// The step is saved, so quitting halfway resumes where the person left off.
+/// First run: what Wisp does, permissions, offline model setup, a real dictation into a field, then every shortcut at a glance
+/// (with the optional email sign-up). The step is saved, so quitting halfway resumes where the person left off.
 struct OnboardingView: View {
+    /// The guide's own window size. It's laid out to fit without scrolling; `AppDelegate` sizes the window to it.
+    static let windowSize = CGSize(width: 760, height: 640)
+    static let minSize = CGSize(width: 680, height: 600)
     @ObservedObject var model: Model
     @ViewState private var step: OnboardingStep
     @ViewState private var forward = true
@@ -77,6 +84,11 @@ struct OnboardingView: View {
             }
         }
         .onDisappear { Insertion.allowsPracticeField = false }
+        // Both granted while on this step: move on by itself, after a beat to see the checkmarks.
+        .onChange(of: microphone == .authorized && accessibility) { was, now in
+            guard !was, now, step == .permissions else { return }
+            Task { try? await Task.sleep(for: .seconds(0.9)); if step == .permissions { go(to: .speech) } }
+        }
     }
 
     private var transition: AnyTransition {
@@ -87,7 +99,8 @@ struct OnboardingView: View {
 
     private var page: some View {
         VStack(spacing: 26) {
-            hero
+            // The last page is the fullest (shortcuts and the email card), so it goes without the tile to fit the window.
+            if step != .done { hero }
             VStack(spacing: 10) {
                 Text(title).font(.system(size: 28, weight: .semibold)).tracking(-0.6)
                 Text(subtitle).font(.system(size: 13)).foregroundStyle(.secondary).multilineTextAlignment(.center).lineSpacing(3)
@@ -98,6 +111,7 @@ struct OnboardingView: View {
             case .permissions: permissions
             case .speech: speechModel
             case .practice: practiceArea
+            case .done: allSet
             }
         }.frame(maxWidth: 500).padding(.horizontal, 40)
     }
@@ -108,15 +122,17 @@ struct OnboardingView: View {
         case .permissions: return "Two quick permissions"
         case .speech: return "Your language"
         case .practice: return "Try it now"
+        case .done: return "You’re all set."
         }
     }
 
     private var subtitle: String {
         switch step {
-        case .welcome: return "Speak in any app and Wisp types what you said where your cursor is."
+        case .welcome: return "Speak in any app and Wisp types what you said where your cursor is. It takes about a minute to set up."
         case .permissions: return "Wisp needs your microphone to hear you, and Accessibility to type into your apps."
         case .speech: return "Speech models download once and run offline on this Mac."
         case .practice: return "Hold Fn, say a sentence, then release Fn to type it into the box below."
+        case .done: return "Wisp lives in your menu bar and the notch. Here’s everything it does from the keyboard."
         }
     }
 
@@ -126,6 +142,7 @@ struct OnboardingView: View {
         case .permissions: tile(microphone == .authorized && accessibility ? "checkmark.shield" : "hand.raised")
         case .speech: tile(speech == .ready ? "checkmark.bubble" : "waveform")
         case .practice: tile(practiceDone ? "checkmark" : "mic")
+        case .done: tile("checkmark")
         }
     }
 
@@ -140,12 +157,12 @@ struct OnboardingView: View {
 
     private var welcome: some View {
         card {
-            row(icon: "keyboard", title: "Push to talk", detail: "Hold Fn to speak, then release it to insert.") {
+            row(icon: "text.cursor", title: "Dictate in any app", detail: "Hold Fn, speak, and let go. Your words land where your cursor is.") {
                 Keycap(label: Hotkeys.pushToTalkKey)
             }
             Divider().padding(.leading, 52)
-            row(icon: "text.cursor", title: "Continuous dictation", detail: "Pause to insert each sentence. Press the shortcut again to finish.") {
-                HStack(spacing: 3) { ForEach(Hotkeys.continuousKeys, id: \.self) { Keycap(label: $0) } }
+            row(icon: "note.text", title: "Notes for your calls", detail: "Both sides of a meeting, transcribed and summarized for you to review.") {
+                keys(Hotkeys.notesKeys)
             }
             Divider().padding(.leading, 52)
             row(icon: "lock.shield", title: "Just you and your Mac", detail: "Speech is transcribed on this Mac. Dictation audio is never stored.") { EmptyView() }
@@ -251,8 +268,6 @@ struct OnboardingView: View {
             .overlay(RoundedRectangle(cornerRadius: 13).stroke(practiceFocused ? WispStyle.accent.opacity(0.6) : WispStyle.line, lineWidth: 1))
             practiceStatus.font(.system(size: 12)).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4)
             FnKeyHint().padding(.horizontal, 4)
-            // Once dictation works: an optional email sign-up (StayInTouch.swift). Nothing is sent unless they press the button.
-            if practiceDone { StayInTouchCard().transition(.opacity) }
         }
         .onAppear { Insertion.allowsPracticeField = true; practiceFocused = true }
         .onDisappear { Insertion.allowsPracticeField = false }
@@ -280,6 +295,38 @@ struct OnboardingView: View {
                 Text("and say “Hello from Wisp.” Then release.").foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var allSet: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            card {
+                shortcut(icon: "text.cursor", title: "Dictate", detail: "Hold, speak, release.", keys: [Hotkeys.pushToTalkKey])
+                Divider().padding(.leading, 52)
+                shortcut(icon: "waveform", title: "Hands-free", detail: "Each pause inserts a sentence. Again to stop.", keys: Hotkeys.continuousKeys)
+                Divider().padding(.leading, 52)
+                shortcut(icon: "wand.and.stars", title: "Rewrite a selection", detail: "Select text, then say how to change it.", keys: Hotkeys.commandKeys)
+                Divider().padding(.leading, 52)
+                shortcut(icon: "note.text", title: "Meeting notes", detail: "Start or stop the notetaker.", keys: Hotkeys.notesKeys)
+            }
+            // Optional email sign-up (StayInTouch.swift): nothing is sent unless they press Keep me posted.
+            StayInTouchCard()
+        }
+    }
+
+    private func shortcut(icon: String, title: String, detail: String, keys names: [String]) -> some View {
+        HStack(spacing: 13) {
+            Image(systemName: icon).font(.system(size: 15)).foregroundStyle(.secondary).frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 12, weight: .medium))
+                Text(detail).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            keys(names)
+        }.padding(.horizontal, 15).padding(.vertical, 11)
+    }
+
+    private func keys(_ names: [String]) -> some View {
+        HStack(spacing: 3) { ForEach(names, id: \.self) { Keycap(label: $0) } }
     }
 
     // MARK: Pieces
@@ -313,18 +360,28 @@ struct OnboardingView: View {
                 Button("Back") { go(to: OnboardingStep(rawValue: step.rawValue - 1)) }.buttonStyle(.plain).foregroundStyle(.secondary)
             }
             Spacer()
-            Button(step == .practice ? "Start using Wisp" : "Continue") {
-                if step == .practice { finish() } else { go(to: OnboardingStep(rawValue: step.rawValue + 1)) }
+            Button(primaryTitle) {
+                if step == .done { finish() } else { go(to: OnboardingStep(rawValue: step.rawValue + 1)) }
             }
             .buttonStyle(SoftButtonStyle(prominent: true))
             .opacity(navigationDisabled ? 0.45 : 1)
             .disabled(navigationDisabled)
-            // In the practice box, Return belongs to the text.
-            .keyboardShortcut(step == .practice ? nil : .defaultAction)
+            // In the practice box and the email field, Return belongs to the text.
+            .keyboardShortcut(step == .practice || step == .done ? nil : .defaultAction)
         }
         .font(.system(size: 12))
         .overlay { dots }
         .padding(.horizontal, 28).padding(.vertical, 20)
+    }
+
+    private var primaryTitle: String {
+        switch step {
+        case .welcome: return "Get started"
+        case .permissions: return microphone == .authorized && accessibility ? "Continue" : "Skip for now"
+        case .practice: return practiceDone ? "Continue" : "Skip"
+        case .done: return "Start using Wisp"
+        default: return "Continue"
+        }
     }
 
     private var dots: some View {
