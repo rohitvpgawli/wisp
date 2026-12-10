@@ -23,6 +23,18 @@ cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"   # regenerate 
 cp Resources/ThirdPartyNotices.txt "$APP/Contents/Resources/"      # FluidAudio's Apache licence and the Parakeet model's CC BY 4.0 credit
 # FluidAudio's resource bundle (its Bundle.module looks in Contents/Resources). Wisp's code paths don't read it; it's there so nothing can trap.
 cp -R "$(dirname "$BIN")/FluidAudio_FluidAudio.bundle" "$APP/Contents/Resources/"
+# Sparkle, the updater (Sources/Wisp/Updates.swift). SwiftPM puts the prebuilt framework next to the binary.
+mkdir -p "$APP/Contents/Frameworks"
+ditto "$(dirname "$BIN")/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
+# The update key (public half) from scripts/setup-updates.sh. Without it the build carries no feed, and Wisp never checks.
+UPDATE_KEYS=""
+if [ -s Resources/SparklePublicKey ]; then
+  UPDATE_KEYS="<key>SUFeedURL</key><string>https://quietmachines.fyi/wisp/appcast.xml</string>
+<key>SUPublicEDKey</key><string>$(tr -d '[:space:]' < Resources/SparklePublicKey)</string>
+<key>SUEnableAutomaticChecks</key><true/>
+<key>SUAutomaticallyUpdate</key><true/>
+<key>SUScheduledCheckInterval</key><integer>86400</integer>"
+fi
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -44,6 +56,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>NSAudioCaptureUsageDescription</key><string>Wisp’s notetaker transcribes the other side of your meeting on this Mac. The recording stays on this Mac unless you attach it to your note.</string>
 <key>NSAppleEventsUsageDescription</key><string>Wisp saves your meeting notes to Apple Notes, and pauses Music or Spotify while you speak.</string>
 <key>NSCalendarsFullAccessUsageDescription</key><string>Wisp names your meeting notes after the calendar event happening now, and uses who was invited to spell names. Your calendar stays on this Mac.</string>
+$UPDATE_KEYS
 <key>NSSpeechRecognitionUsageDescription</key><string>Wisp turns your speech into text using Apple’s on-device speech model.</string>
 </dict></plist>
 PLIST
@@ -63,6 +76,24 @@ if [ "$SIGN_IDENTITY" = "-" ]; then
   echo "warning: no signing identity found; signing ad hoc. macOS will forget Microphone and Accessibility permission after every rebuild." >&2
   echo "         Set SIGN_IDENTITY or install an Apple Development certificate to keep permissions between builds." >&2
 fi
-codesign --force --options runtime --timestamp=none --entitlements Resources/Wisp.entitlements --sign "$SIGN_IDENTITY" "$APP"
-codesign --verify --strict "$APP"
-echo "Built $APP ($VERSION build $BUILD, signed: $SIGN_IDENTITY)"
+# Release identities get a secure timestamp on the nested code too (notarization needs it); release.sh re-signs the app.
+TIMESTAMP=--timestamp=none
+case "$SIGN_IDENTITY" in "Developer ID Application"*) TIMESTAMP=--timestamp;; esac
+# Hardened runtime only loads frameworks signed by the same team. Ad hoc and the self-signed local certificate have no
+# team, so local builds turn library validation off; Developer ID and Apple Development builds keep it on.
+ENTITLEMENTS=Resources/Wisp.entitlements
+case "$SIGN_IDENTITY" in
+  "Developer ID Application"*|"Apple Development"*) ;;
+  *) ENTITLEMENTS="$PWD/.build/Wisp-local.entitlements"; cp Resources/Wisp.entitlements "$ENTITLEMENTS"
+     plutil -insert com.apple.security.cs.disable-library-validation -bool true "$ENTITLEMENTS";;
+esac
+# Sign Sparkle inside out, as its docs list it (sparkle-project.org/documentation/sandboxing, Code Signing).
+SPARKLE="$APP/Contents/Frameworks/Sparkle.framework/Versions/B"
+for part in "$SPARKLE/XPCServices/Installer.xpc" "$SPARKLE/Autoupdate" "$SPARKLE/Updater.app"; do
+  [ -e "$part" ] && codesign --force --options runtime $TIMESTAMP --sign "$SIGN_IDENTITY" "$part"
+done
+[ -e "$SPARKLE/XPCServices/Downloader.xpc" ] && codesign --force --options runtime $TIMESTAMP --preserve-metadata=entitlements --sign "$SIGN_IDENTITY" "$SPARKLE/XPCServices/Downloader.xpc"
+codesign --force --options runtime $TIMESTAMP --sign "$SIGN_IDENTITY" "$APP/Contents/Frameworks/Sparkle.framework"
+codesign --force --options runtime --timestamp=none --entitlements "$ENTITLEMENTS" --sign "$SIGN_IDENTITY" "$APP"
+codesign --verify --strict --deep "$APP"
+echo "Built $APP ($VERSION build $BUILD, signed: $SIGN_IDENTITY, updates: $([ -n "$UPDATE_KEYS" ] && echo on || echo off))"

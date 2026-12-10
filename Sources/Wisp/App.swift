@@ -60,6 +60,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         }
         NSApp.setActivationPolicy(.accessory)
         Support.shared.start()
+        Updates.shared.start()
         Log.app.notice("Launched \(Bundle.main.bundlePath, privacy: .public); Accessibility trusted: \(Insertion.trusted, privacy: .public)")
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Wisp")
@@ -74,6 +75,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
         menu.addItem(.separator())
         menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
         menu.addItem(withTitle: "Welcome Guide…", action: #selector(openGuide), keyEquivalent: "").target = self
+        if Updates.shared.isAvailable { menu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "").target = self }
         menu.addItem(withTitle: "Share Wisp…", action: #selector(shareWisp), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Send Feedback…", action: #selector(sendFeedback), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Quit Wisp", action: #selector(quit), keyEquivalent: "q").target = self
@@ -712,6 +714,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
     @objc func openSettings() { model.requestedTab = "Settings"; openWindow() }
     @objc func sendFeedback() { Support.sendFeedback(model) }
     /// The share sheet opens once the menu has closed, under the menu bar icon (MoreQuietMachines.swift).
+    @objc func checkForUpdates() { Updates.shared.checkNow() }
     @objc func shareWisp() {
         DispatchQueue.main.async { [weak self] in
             guard let button = self?.status.button else { ShareWisp.copyLink(); return }
