@@ -50,4 +50,5 @@ cp "$ZIP" "$UPDATES/"
 grep -q "sparkle:edSignature" "$UPDATES/appcast.xml" || { echo "appcast.xml has no signature. Is the update key in this Mac's keychain?" >&2; exit 1; }
 git tag -a "v$VERSION" -m "Wisp $VERSION"
 echo "Release ready: $ZIP and $UPDATES/appcast.xml (tagged v$VERSION)."
+echo "Then upload dist/Wisp.dmg to R2 as quiet-machines-downloads/wisp/latest.dmg (docs/updates.md, step 6)."
 echo "Next: git push origin v$VERSION, then attach everything in $UPDATES plus dist/Wisp.dmg and $DMG to the GitHub release v$VERSION and publish it as the latest release."

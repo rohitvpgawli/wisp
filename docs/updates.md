@@ -29,6 +29,10 @@ the update key. Only the Mac that holds the private key can sign updates, so a s
    `releases/latest/download/Wisp.dmg`). Publish it as the latest release:
    `gh release create v0.3.0 dist/updates/* dist/Wisp.dmg dist/Wisp-0.3.0.dmg --title "Wisp 0.3.0" --notes-file docs/release-notes/0.3.0.md`
 
+6. Upload the DMG to the Quiet Machines downloads bucket (Cloudflare R2), where every app keeps its newest DMG at
+   `<app>/latest.dmg`:
+   `npx wrangler r2 object put quiet-machines-downloads/wisp/latest.dmg --file dist/Wisp.dmg --content-type application/x-apple-diskimage --content-disposition 'attachment; filename="Wisp.dmg"' --remote`
+
 Within a day every copy with updates on has found it.
 
 ## Copies on 0.2.0
