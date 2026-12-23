@@ -1,86 +1,78 @@
-import SwiftUI
+import Foundation
 
-/// An optional email sign-up, shown once after the practice dictation works. Nothing is sent unless the person types an
-/// address and presses Keep me posted. It joins the Wisp list on quietmachines.fyi (the same list as the website's form),
-/// which covers emails about Wisp only. The box for news about other Quiet Machines apps starts unticked: that's a
-/// separate consent under Canada's anti-spam law, and the server only records it when the box is ticked.
+/// The required email step in the welcome guide (`OnboardingStep.email`). It joins the Wisp list on quietmachines.fyi,
+/// the same list as the website's Download box, and the person agrees to one thing only: emails about Wisp updates,
+/// nothing else (the one line under the field says so). Only the address is sent, never anything dictated, and there's
+/// no other-apps consent here. If the Mac is offline or the site is down, the address is kept on this Mac and sent on
+/// a later launch, so nobody is stuck in the guide without a connection.
 enum StayInTouch {
-    static let doneKey = "stayInTouchDone"
     static let endpoint = URL(string: "https://quietmachines.fyi/wisp/api/waitlist")!
+    /// Stored as signups.source on the site, so the list itself says what these people agreed to (max 40 characters).
+    static let source = "app-onboarding-updates-only"
+    /// Set once the site confirmed the address.
+    static let joinedKey = "stayInTouchJoined"
+    /// An address typed while the site couldn't be reached, waiting to be sent.
+    static let pendingKey = "stayInTouchPendingEmail"
+
+    enum Outcome { case saved, rejected, unreachable }
+
+    /// True once the person has given an address, sent or waiting to be sent. The guide skips the step then.
+    static var hasEmail: Bool {
+        UserDefaults.standard.bool(forKey: joinedKey) || UserDefaults.standard.string(forKey: pendingKey) != nil
+    }
+
+    static func normalized(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
 
     static func looksLikeEmail(_ text: String) -> Bool {
         let parts = text.split(separator: "@", omittingEmptySubsequences: false)
-        return parts.count == 2 && !parts[0].isEmpty && parts[1].contains(".") && !text.contains(" ")
+        guard parts.count == 2, !parts[0].isEmpty, !text.contains(" "), text.count <= 254 else { return false }
+        let domain = parts[1]
+        return domain.contains(".") && !domain.hasPrefix(".") && !domain.hasSuffix(".")
     }
 
-    static func join(email: String, otherApps: Bool) async -> Bool {
-        var request = URLRequest(url: endpoint, timeoutInterval: 15)
+    /// 200 with `{"ok": true}` is saved, 400 means the site refused the address, anything else counts as unreachable.
+    static func join(email: String) async -> Outcome {
+        var request = URLRequest(url: endpoint, timeoutInterval: 8)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let body = ["email": email, "source": "app-onboarding", "studio_opt_in": otherApps ? "on" : ""]
-        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["email": email, "source": source])
         guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
-        return reply["ok"] as? Bool == true
+              let status = (response as? HTTPURLResponse)?.statusCode else { return .unreachable }
+        if status == 400 { return .rejected }
+        guard status == 200, let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              reply["ok"] as? Bool == true else { return .unreachable }
+        return .saved
     }
-}
 
-struct StayInTouchCard: View {
-    @ViewState private var email = ""
-    @ViewState private var otherApps = false
-    @ViewState private var phase: Phase = UserDefaults.standard.bool(forKey: StayInTouch.doneKey) ? .hidden : .idle
-    enum Phase { case idle, sending, joined, failed, hidden }
-
-    var body: some View {
-        switch phase {
-        case .hidden: EmptyView()
-        case .joined:
-            Label("You’re on the list. We’ll email you when Wisp has something new.", systemImage: "checkmark.circle.fill")
-                .font(.system(size: 12)).foregroundStyle(.green)
-        default: form
+    /// Sends the address and records the result. Unreachable keeps it for `sendPending`; rejected keeps nothing.
+    static func submit(email: String) async -> Outcome {
+        let outcome = await join(email: email)
+        let defaults = UserDefaults.standard
+        switch outcome {
+        case .saved:
+            defaults.set(true, forKey: joinedKey)
+            defaults.removeObject(forKey: pendingKey)
+        case .unreachable:
+            defaults.set(email, forKey: pendingKey)
+        case .rejected:
+            break
         }
+        return outcome
     }
 
-    private var form: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Get Wisp updates by email").font(.system(size: 12, weight: .medium))
-                Text("Optional").font(.system(size: 11)).foregroundStyle(.tertiary)
-                Spacer()
-                Button("No thanks") { dismiss() }.buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(.secondary)
-            }
-            HStack(spacing: 8) {
-                TextField("you@example.com", text: $email).textFieldStyle(.roundedBorder).textContentType(.emailAddress)
-                    .onSubmit { send() }
-                Button(phase == .sending ? "Adding…" : "Keep me posted") { send() }
-                    .buttonStyle(SoftButtonStyle())
-                    .disabled(phase == .sending || !StayInTouch.looksLikeEmail(email.trimmingCharacters(in: .whitespaces)))
-            }
-            Toggle("Also tell me about other Quiet Machines apps", isOn: $otherApps).toggleStyle(.checkbox).font(.system(size: 11))
-            Text(phase == .failed ? "That didn’t go through. Check your connection and try again."
-                 : "From Quiet Machines (One Trinity Consulting Inc., Vancouver, BC). Unsubscribe from any email. Only your address is sent, nothing you dictate.")
-                .font(.system(size: 10.5)).foregroundStyle(phase == .failed ? .orange : .secondary).fixedSize(horizontal: false, vertical: true)
+    /// At launch: send an address that couldn't go through during the guide. A refused one is dropped.
+    static func sendPending() async {
+        let defaults = UserDefaults.standard
+        guard let email = defaults.string(forKey: pendingKey), !defaults.bool(forKey: joinedKey) else { return }
+        switch await join(email: email) {
+        case .saved:
+            defaults.set(true, forKey: joinedKey)
+            defaults.removeObject(forKey: pendingKey)
+        case .rejected:
+            defaults.removeObject(forKey: pendingKey)
+        case .unreachable:
+            break
         }
-        .padding(14)
-        .background(WispStyle.surface, in: RoundedRectangle(cornerRadius: 13))
-        .overlay(RoundedRectangle(cornerRadius: 13).stroke(WispStyle.line, lineWidth: 1))
-    }
-
-    private func send() {
-        let address = email.trimmingCharacters(in: .whitespaces).lowercased()
-        guard phase != .sending, StayInTouch.looksLikeEmail(address) else { return }
-        phase = .sending
-        Task {
-            let ok = await StayInTouch.join(email: address, otherApps: otherApps)
-            phase = ok ? .joined : .failed
-            if ok { UserDefaults.standard.set(true, forKey: StayInTouch.doneKey) }
-        }
-    }
-
-    private func dismiss() {
-        UserDefaults.standard.set(true, forKey: StayInTouch.doneKey)
-        withAnimation { phase = .hidden }
     }
 }

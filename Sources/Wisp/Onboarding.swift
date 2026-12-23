@@ -29,11 +29,11 @@ struct RootView: View {
 }
 
 enum OnboardingStep: Int, CaseIterable {
-    case welcome, permissions, speech, practice, done
+    case welcome, email, permissions, speech, practice, done
 }
 
-/// First run: what Wisp does, permissions, offline model setup, a real dictation into a field, then every shortcut at a glance
-/// (with the optional email sign-up). The step is saved, so quitting halfway resumes where the person left off.
+/// First run: what Wisp does, the required email (StayInTouch.swift), permissions, offline model setup, a real dictation into
+/// a field, then every shortcut at a glance. The step is saved, so quitting halfway resumes where the person left off.
 struct OnboardingView: View {
     /// The guide's own window size. It's laid out to fit without scrolling; `AppDelegate` sizes the window to it.
     static let windowSize = CGSize(width: 760, height: 640)
@@ -53,6 +53,10 @@ struct OnboardingView: View {
     private let startDownloads: Bool
     @ViewState private var practice = ""
     @FocusState private var practiceFocused: Bool
+    @ViewState private var email = ""
+    @ViewState private var emailState: EmailState = .idle
+    @FocusState private var emailFocused: Bool
+    private enum EmailState { case idle, sending, rejected }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     static let stepKey = "onboardingStep"
 
@@ -66,7 +70,10 @@ struct OnboardingView: View {
         startDownloads = step == nil
         let savedStep = OnboardingStep(rawValue: UserDefaults.standard.integer(forKey: Self.stepKey))
         // Older versions could reach practice before the required models were installed.
-        _step = ViewState(initialValue: step ?? (savedStep == .practice ? .speech : savedStep) ?? .welcome)
+        var start = step ?? (savedStep == .practice ? .speech : savedStep) ?? .welcome
+        // The email is required: a guide resumed past that step without one (saved by an older version) goes back to it.
+        if step == nil, start.rawValue > OnboardingStep.email.rawValue, !StayInTouch.hasEmail { start = .email }
+        _step = ViewState(initialValue: start)
     }
 
     var body: some View {
@@ -99,7 +106,7 @@ struct OnboardingView: View {
 
     private var page: some View {
         VStack(spacing: 26) {
-            // The last page is the fullest (shortcuts and the email card), so it goes without the tile to fit the window.
+            // The last page is the fullest (every shortcut), so it goes without the tile to fit the window.
             if step != .done { hero }
             VStack(spacing: 10) {
                 Text(title).font(.system(size: 28, weight: .semibold)).tracking(-0.6)
@@ -108,6 +115,7 @@ struct OnboardingView: View {
             }
             switch step {
             case .welcome: welcome
+            case .email: emailStep
             case .permissions: permissions
             case .speech: speechModel
             case .practice: practiceArea
@@ -119,6 +127,7 @@ struct OnboardingView: View {
     private var title: String {
         switch step {
         case .welcome: return "Talk instead of type."
+        case .email: return "Your email"
         case .permissions: return "Two quick permissions"
         case .speech: return "Your language"
         case .practice: return "Try it now"
@@ -129,6 +138,7 @@ struct OnboardingView: View {
     private var subtitle: String {
         switch step {
         case .welcome: return "Speak in any app and Wisp types what you said where your cursor is. It takes about a minute to set up."
+        case .email: return "Enter your email to set up Wisp."
         case .permissions: return "Wisp needs your microphone to hear you, and Accessibility to type into your apps."
         case .speech: return "Speech models download once and run offline on this Mac."
         case .practice: return "Hold Fn, say a sentence, then release Fn to type it into the box below."
@@ -139,6 +149,7 @@ struct OnboardingView: View {
     @ViewBuilder private var hero: some View {
         switch step {
         case .welcome: Image(nsImage: Brand.logo(size: 84)).frame(width: 84, height: 84).accessibilityHidden(true)
+        case .email: tile("envelope")
         case .permissions: tile(microphone == .authorized && accessibility ? "checkmark.shield" : "hand.raised")
         case .speech: tile(speech == .ready ? "checkmark.bubble" : "waveform")
         case .practice: tile(practiceDone ? "checkmark" : "mic")
@@ -168,6 +179,25 @@ struct OnboardingView: View {
             row(icon: "lock.shield", title: "Just you and your Mac", detail: "Speech is transcribed on this Mac. Dictation audio is never stored.") { EmptyView() }
         }
     }
+
+    /// Required: Continue stays off until the address looks right, then sends it (StayInTouch.submit). A refused address
+    /// stays here to be fixed; no connection keeps it on this Mac to send later and moves on.
+    private var emailStep: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TextField("you@example.com", text: $email).textFieldStyle(.roundedBorder).textContentType(.emailAddress)
+                .font(.system(size: 14)).focused($emailFocused).disabled(emailState == .sending)
+                .onSubmit { submitEmail() }
+            Text(emailState == .rejected ? "That address didn’t work. Check it and try again." : "We’ll email you about Wisp updates, nothing else.")
+                .font(.system(size: 12)).foregroundStyle(emailState == .rejected ? Color.orange : Color.secondary)
+            Text("From Quiet Machines (One Trinity Consulting Inc., Vancouver, BC). Unsubscribe from any email. Only your address is sent, nothing you dictate.")
+                .font(.system(size: 10.5)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 4)
+        .onAppear { emailFocused = true }
+        .onChange(of: email) { _, _ in if emailState == .rejected { emailState = .idle } }
+    }
+
+    private var emailReady: Bool { emailState != .sending && StayInTouch.looksLikeEmail(StayInTouch.normalized(email)) }
 
     private var permissions: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -240,7 +270,7 @@ struct OnboardingView: View {
         }
     }
 
-    private var navigationDisabled: Bool { step == .speech && !canContinueFromSpeech }
+    private var navigationDisabled: Bool { (step == .speech && !canContinueFromSpeech) || (step == .email && !emailReady) }
 
     private var speechDetail: String {
         switch speech {
@@ -308,8 +338,6 @@ struct OnboardingView: View {
                 Divider().padding(.leading, 52)
                 shortcut(icon: "note.text", title: "Meeting notes", detail: "Start or stop the notetaker.", keys: Hotkeys.notesKeys)
             }
-            // Optional email sign-up (StayInTouch.swift): nothing is sent unless they press Keep me posted.
-            StayInTouchCard()
         }
     }
 
@@ -357,17 +385,21 @@ struct OnboardingView: View {
     private var bottomBar: some View {
         HStack {
             if step != .welcome {
-                Button("Back") { go(to: OnboardingStep(rawValue: step.rawValue - 1)) }.buttonStyle(.plain).foregroundStyle(.secondary)
+                Button("Back") { go(to: neighbor(-1)) }.buttonStyle(.plain).foregroundStyle(.secondary)
             }
             Spacer()
             Button(primaryTitle) {
-                if step == .done { finish() } else { go(to: OnboardingStep(rawValue: step.rawValue + 1)) }
+                switch step {
+                case .done: finish()
+                case .email: submitEmail()
+                default: go(to: neighbor(1))
+                }
             }
             .buttonStyle(SoftButtonStyle(prominent: true))
             .opacity(navigationDisabled ? 0.45 : 1)
             .disabled(navigationDisabled)
-            // In the practice box and the email field, Return belongs to the text.
-            .keyboardShortcut(step == .practice || step == .done ? nil : .defaultAction)
+            // In the practice box, Return belongs to the text; in the email field it sends (onSubmit).
+            .keyboardShortcut(step == .practice || step == .email || step == .done ? nil : .defaultAction)
         }
         .font(.system(size: 12))
         .overlay { dots }
@@ -377,6 +409,7 @@ struct OnboardingView: View {
     private var primaryTitle: String {
         switch step {
         case .welcome: return "Get started"
+        case .email: return emailState == .sending ? "Adding…" : "Continue"
         case .permissions: return microphone == .authorized && accessibility ? "Continue" : "Skip for now"
         case .practice: return practiceDone ? "Continue" : "Skip"
         case .done: return "Start using Wisp"
@@ -394,6 +427,25 @@ struct OnboardingView: View {
     }
 
     // MARK: Actions
+
+    /// The next or previous step, passing over the email step once an address was given (a replayed guide).
+    private func neighbor(_ offset: Int) -> OnboardingStep? {
+        let target = OnboardingStep(rawValue: step.rawValue + offset)
+        if target == .email && StayInTouch.hasEmail && step != .email { return OnboardingStep(rawValue: step.rawValue + 2 * offset) }
+        return target
+    }
+
+    private func submitEmail() {
+        let address = StayInTouch.normalized(email)
+        guard step == .email, emailState != .sending, StayInTouch.looksLikeEmail(address) else { return }
+        emailState = .sending
+        Task {
+            let outcome = await StayInTouch.submit(email: address)
+            guard step == .email else { return }
+            if outcome == .rejected { emailState = .rejected; emailFocused = true }
+            else { emailState = .idle; go(to: .permissions) }
+        }
+    }
 
     private func go(to target: OnboardingStep?) {
         guard let target else { return }
