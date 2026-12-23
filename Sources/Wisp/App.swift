@@ -165,6 +165,8 @@ typealias ViewState<Value> = SwiftUI.State<Value>
             self?.model.requestedTab = "Notes"
             self?.openWindow()
         }
+        // An email typed in the guide while offline goes out on a later launch (StayInTouch.swift).
+        Task { await StayInTouch.sendPending() }
         // Until the welcome guide is finished, every launch reopens it where it was left.
         if !model.onboarded {
             openWindow()
