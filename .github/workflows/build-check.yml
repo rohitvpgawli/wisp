@@ -1,0 +1,17 @@
+name: build-check (temporary)
+on: push
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          X=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          sudo xcode-select -s "$X/Contents/Developer"; xcodebuild -version
+      # CI-only: two lines need a newer Apple SDK than this runner has. Not part of any PR.
+      - run: |
+          sed -i '' '/preferredImageVisibility/d' Sources/Wisp/App.swift
+          sed -i '' 's/GenerationOptions(samplingMode:/GenerationOptions(sampling:/' Sources/Wisp/SmartCleanup.swift
+          git diff --stat
+      - run: swift build --arch arm64 --disable-sandbox
+      - run: ./scripts/test-core.sh
